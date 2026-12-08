@@ -57,3 +57,21 @@ The C API is available from `<nemotron/nemotron.h>`. Release `nemotron_result` v
 Model weights are not included. Use the scripts in `tools-py` to download model checkpoints or GGUF files and to prepare the conversion environment. Converted GGUF models are runtime inputs; the library does not assume a model directory or copy models during installation.
 
 FireRed VAD, audio I/O, and microphone capture are intentionally separate dependencies. An embedding application may combine them with this ASR library as needed.
+
+## Local baseline (2026-12-08, 19:30 CET)
+
+Nemotron GGUF speech inference now produces usable English and word timings. Results below use the q8_0 model, Release builds, 8 CPU threads, and all 73 utterances (481.035 seconds) from the `hf-internal-testing/librispeech_asr_dummy` validation fixture. These are speech results, not a singing/lyrics evaluation.
+
+| Runtime | WER vs LibriSpeech text | Aggregate RTF | Audio throughput | Exact normalized transcripts vs NeMo |
+|---|---:|---:|---:|---:|
+| C++ CPU | 5.22% | 0.227 | 4.40x realtime | 70/73 |
+| C++ CUDA (RTX 3060) | 5.39% | 0.182 | 5.50x realtime | 71/73 |
+| NeMo 3.0.0 / PyTorch 2.15 CPU | 5.56% | 0.057 | 17.47x realtime | reference |
+
+Each C++ utterance was timed three times and scored using its median; NeMo was timed once per utterance. NeMo ran CPU-only in the available environment. On this setup the NeMo reference was about 4.0x faster than C++ CPU and 3.2x faster than C++ CUDA by aggregate RTF. Model load times in this run were 2.65 s (C++ CPU), 2.04 s (C++ CUDA), and 25.4 s (NeMo); load times are separate from inference RTF and can vary with cache/system state.
+
+All WER values use the same 1,169 LibriSpeech reference words. The small WER difference in favor of C++ on this fixture should not be taken as evidence that quantization generally improves accuracy.
+
+All emitted word spans are bounded by the input clip. C++ word-boundary differences against NeMo have a 0 ms median and an 80 ms p95 end-boundary error (clip-edge clipping); this measures parity with NeMo alignments, **not** accuracy against human-annotated timing gold. The GGUF output omits NeMo's `<en-US>` control markers. No licensed singing corpus with lyric gold was evaluated, so karaoke lyric accuracy remains unverified.
+
+The benchmark used the 0.6B q8_0 GGUF (SHA-256 `d9dbb5c12b7017cbad8a7b97ae4436891596d4521bb2da2a8505d49f3a8ed73a`) on Windows with a Ryzen 7 9800X3D / RTX 3060 12 GB, MSVC 19.50, CUDA 13.3, and GGML 1.2.0. Detailed per-utterance results, scoring, and NeMo comparisons are in `.data/baseline/nemotron-cpu-2026-12-08.jsonl`, `.data/baseline/nemotron-cuda-2026-12-08.jsonl`, and the corresponding `*-report-2026-12-08.json` / `*-comparison-2026-12-08.json` files. Dataset provenance and the transcript manifest are in `.data/raw/audio/librispeech/wav`; the Hugging Face dataset card does not clearly state a license, so confirm usage terms before redistributing its files.

@@ -141,19 +141,6 @@ void init_joint_weights(JointWeights& weights,
     weights.pred_hidden = static_cast<int>(weights.pred_w.size() / weights.joint_hidden);
     weights.vocab_total = static_cast<int>(out_b->ne[0]);
     weights.initialized = true;
-    fprintf(stderr, "DEBUG WEIGHTS: enc_w=[%lld, %lld], pred_w=[%lld, %lld], out_w=[%lld, %lld]\n",
-            enc_w->ne[0], enc_w->ne[1], pred_w->ne[0], pred_w->ne[1], out_w->ne[0], out_w->ne[1]);
-            
-    fprintf(stderr, "DEBUG WEIGHTS DATA: out_w[0..4] = %f, %f, %f, %f, %f\n",
-            weights.out_w[0], weights.out_w[1], weights.out_w[2], weights.out_w[3], weights.out_w[4]);
-    fprintf(stderr, "DEBUG WEIGHTS DATA: out_b[0..4] = %f, %f, %f, %f, %f\n",
-            weights.out_b[0], weights.out_b[1], weights.out_b[2], weights.out_b[3], weights.out_b[4]);
-            
-    float max_b = -1e9; int max_b_idx = -1;
-    for (int i = 0; i < weights.vocab_total; i++) {
-        if (weights.out_b[i] > max_b) { max_b = weights.out_b[i]; max_b_idx = i; }
-    }
-    fprintf(stderr, "DEBUG WEIGHTS DATA: max out_b[%d] = %f\n", max_b_idx, max_b);
 }
 
 // ============================================================================
@@ -236,24 +223,10 @@ void joint_forward(const float* enc_frame,
         }
     }
     
-    // Joint: enc + pred → tanh → out
+    // Joint: enc + pred → ReLU → out
     std::vector<float> joint_hidden(J);
-    float sum_enc = 0, sum_pred = 0, sum_joint = 0;
     for (int i = 0; i < J; i++) {
-        joint_hidden[i] = tanhf(enc_proj[i] + pred_proj[i]);
-        sum_enc += std::abs(enc_proj[i]);
-        sum_pred += std::abs(pred_proj[i]);
-        sum_joint += std::abs(joint_hidden[i]);
-    }
-    
-    // Debug print for the first frame to avoid spam
-    static int debug_t = 0;
-    if (debug_t++ < 5) {
-        fprintf(stderr, "DEBUG JOINT: avg_abs(enc_proj)=%f, avg_abs(pred_proj)=%f, avg_abs(joint)=%f\n",
-                sum_enc / J, sum_pred / J, sum_joint / J);
-        fprintf(stderr, "DEBUG JOINT DATA: enc_proj[0..3]=%f, %f, %f, %f\n", enc_proj[0], enc_proj[1], enc_proj[2], enc_proj[3]);
-        fprintf(stderr, "DEBUG JOINT DATA: pred_proj[0..3]=%f, %f, %f, %f\n", pred_proj[0], pred_proj[1], pred_proj[2], pred_proj[3]);
-        fprintf(stderr, "DEBUG JOINT DATA: joint_hidden[0..3]=%f, %f, %f, %f\n", joint_hidden[0], joint_hidden[1], joint_hidden[2], joint_hidden[3]);
+        joint_hidden[i] = std::max(0.0f, enc_proj[i] + pred_proj[i]);
     }
     
     // Output projection: joint_hidden → vocab+blank
@@ -282,45 +255,6 @@ std::vector<Token> greedy_decode(const float* enc_frames,
     std::vector<Token> tokens;
     if (T_enc == 0) return tokens;
     
-    // DEBUG DIAGNOSTICS: full frame diversity analysis
-    bool has_nan = false;
-    for (int t = 0; t < T_enc; t++) {
-        for (int k = 0; k < d_model && k < 8; k++) {
-            if (std::isnan(enc_frames[t * d_model + k])) { has_nan = true; break; }
-        }
-    }
-    // Compute L2 distance between frame 0 and frame T/2
-    float dist_0_mid = 0.0f, dist_0_last = 0.0f;
-    float frame0_std = 0.0f, frame0_mean = 0.0f;
-    for (int k = 0; k < d_model; k++) {
-        float a = enc_frames[0 * d_model + k];
-        float b = enc_frames[(T_enc/2) * d_model + k];
-        float c = enc_frames[(T_enc-1) * d_model + k];
-        dist_0_mid  += (a - b) * (a - b);
-        dist_0_last += (a - c) * (a - c);
-        frame0_mean += a;
-    }
-    frame0_mean /= d_model;
-    for (int k = 0; k < d_model; k++) {
-        float d = enc_frames[k] - frame0_mean;
-        frame0_std += d * d;
-    }
-    frame0_std = sqrtf(frame0_std / d_model);
-    dist_0_mid  = sqrtf(dist_0_mid);
-    dist_0_last = sqrtf(dist_0_last);
-    fprintf(stderr, "DEBUG ENC: has_nan=%d, frame0_mean=%f, frame0_std=%f\n",
-            has_nan, frame0_mean, frame0_std);
-    fprintf(stderr, "DEBUG ENC: L2(frame0, frameT/2)=%f, L2(frame0, frameT-1)=%f\n",
-            dist_0_mid, dist_0_last);
-    fprintf(stderr, "DEBUG ENC: frame0[0..7]=%f %f %f %f %f %f %f %f\n",
-            enc_frames[0], enc_frames[1], enc_frames[2], enc_frames[3],
-            enc_frames[4], enc_frames[5], enc_frames[6], enc_frames[7]);
-    fprintf(stderr, "DEBUG ENC: frameT/2[0..7]=%f %f %f %f %f %f %f %f\n",
-            enc_frames[(T_enc/2)*d_model], enc_frames[(T_enc/2)*d_model+1],
-            enc_frames[(T_enc/2)*d_model+2], enc_frames[(T_enc/2)*d_model+3],
-            enc_frames[(T_enc/2)*d_model+4], enc_frames[(T_enc/2)*d_model+5],
-            enc_frames[(T_enc/2)*d_model+6], enc_frames[(T_enc/2)*d_model+7]);
-    
     LSTMState lstm_state;
     lstm_state.init(pred_weights.H);
     
@@ -330,11 +264,6 @@ std::vector<Token> greedy_decode(const float* enc_frames,
     int last_token_id = blank_id;
     std::vector<float> pred_vec;
     predictor_forward(last_token_id, pred_weights, lstm_state, pred_vec);
-    fprintf(stderr, "DEBUG BOS: pred_vec[0..3]=%f,%f,%f,%f\n",
-            pred_vec.size()>3 ? pred_vec[0] : 0.f,
-            pred_vec.size()>3 ? pred_vec[1] : 0.f,
-            pred_vec.size()>3 ? pred_vec[2] : 0.f,
-            pred_vec.size()>3 ? pred_vec[3] : 0.f);
     
     const int max_symbols_per_frame = 10;
     
@@ -356,10 +285,6 @@ std::vector<Token> greedy_decode(const float* enc_frames,
                 }
             }
             
-            if (t < 5 && sym == 0) {
-                fprintf(stderr, "DEBUG DECODE: t=%d best_id=%d logit=%f\n", t, best_id, best_logit);
-            }
-            
             // Emit token or stop
             if (best_id == blank_id) {
                 break;  // Blank → end of frame, move to next frame (t+1)
@@ -367,7 +292,11 @@ std::vector<Token> greedy_decode(const float* enc_frames,
             
             Token tok;
             tok.id = best_id;
-            tok.logit = best_logit;
+            double softmax_denominator = 0.0;
+            for (float logit : logits) {
+                softmax_denominator += std::exp(static_cast<double>(logit - best_logit));
+            }
+            tok.p = static_cast<float>(1.0 / softmax_denominator);
             tok.t0_cs = t * frame_dur_cs + t_offset_cs;
             tok.t1_cs = (t + 1) * frame_dur_cs + t_offset_cs;
             tokens.push_back(tok);

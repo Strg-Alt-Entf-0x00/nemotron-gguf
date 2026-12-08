@@ -65,6 +65,7 @@ struct nemotron_hparams {
     uint32_t n_fft = 512;
     uint32_t win_length = 400;
     uint32_t hop_length = 160;
+    bool hann_periodic = true;
     uint32_t d_model = 1024;
     uint32_t n_layers = 24;
     uint32_t n_heads = 8;
@@ -282,6 +283,8 @@ static bool nemotron_load_model(nemotron_model& model, nemotron_vocab& vocab,
                 core_gguf::kv_u32(gctx, "asr.encoder.feat_in", hp.n_mels)));
         hp.n_fft = core_gguf::kv_u32(gctx, "nemotron.n_fft",
             core_gguf::kv_u32(gctx, "asr.preprocessor.n_fft", hp.n_fft));
+        hp.hann_periodic = core_gguf::kv_bool(
+            gctx, "asr.preprocessor.hann_periodic", hp.hann_periodic);
         const uint32_t standard_win_length = static_cast<uint32_t>(
             core_gguf::kv_f32(gctx, "asr.preprocessor.window_size", 0.025f) * hp.sample_rate + 0.5f);
         const uint32_t standard_hop_length = static_cast<uint32_t>(
@@ -520,13 +523,6 @@ static bool nemotron_load_model(nemotron_model& model, nemotron_vocab& vocab,
     model.prompt_kernel.l0_b = try_get(model, "prompt_kernel.0.bias");
     model.prompt_kernel.l2_w = try_get(model, "prompt_kernel.2.weight");
     model.prompt_kernel.l2_b = try_get(model, "prompt_kernel.2.bias");
-    if (model.prompt_kernel.l0_w) {
-        model.hparams.num_prompts = static_cast<uint32_t>(model.prompt_kernel.l0_w->ne[0]);
-        model.hparams.prompt_kernel_in = static_cast<uint32_t>(model.prompt_kernel.l0_w->ne[1]);
-    }
-    if (model.prompt_kernel.l2_w) {
-        model.hparams.prompt_kernel_mid = static_cast<uint32_t>(model.prompt_kernel.l2_w->ne[0]);
-    }
 
     // Predictor
     auto& p = model.predictor;
@@ -616,13 +612,20 @@ static std::vector<float> nemotron_compute_mel(nemotron_context* ctx,
     const int n_freqs = n_fft / 2 + 1;
     const int n_mels = (int)hp.n_mels;
 
-    if (!ctx->model.mel_fb || !ctx->model.mel_window) {
-        fprintf(stderr, "nemotron: missing preprocessor.fb or preprocessor.window\n");
+    if (!ctx->model.mel_fb) {
+        fprintf(stderr, "nemotron: missing preprocessor.fb\n");
         return {};
     }
 
     std::vector<float> window_raw((size_t)win);
-    ggml_backend_tensor_get(ctx->model.mel_window, window_raw.data(), 0, win * sizeof(float));
+    if (ctx->model.mel_window) {
+        ggml_backend_tensor_get(ctx->model.mel_window, window_raw.data(), 0, win * sizeof(float));
+    } else {
+        const float denominator = hp.hann_periodic ? static_cast<float>(win) : static_cast<float>(win - 1);
+        for (int i = 0; i < win; ++i) {
+            window_raw[i] = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * i / denominator));
+        }
+    }
 
     std::vector<float> mel_fb((size_t)n_mels * n_freqs);
     ggml_backend_tensor_get(ctx->model.mel_fb, mel_fb.data(), 0, mel_fb.size() * sizeof(float));
@@ -634,7 +637,7 @@ static std::vector<float> nemotron_compute_mel(nemotron_context* ctx,
     p.win_length = win;
     p.n_mels = n_mels;
     p.log_base = core_mel::LogBase::Ln;
-    p.norm = core_mel::Normalization::PerFeatureZ;  // Set per_feature z-score norm
+    p.norm = core_mel::Normalization::None;
     p.layout = core_mel::Layout::TimeMels;
     p.log_eps = (float)(1.0 / (1 << 24));
     p.center_pad = true;
@@ -644,15 +647,6 @@ static std::vector<float> nemotron_compute_mel(nemotron_context* ctx,
     auto mel = core_mel::compute(samples, n_samples, window_raw.data(), win,
                                  mel_fb.data(), n_freqs, nemotron_fft_r2c,
                                  p, T_out);
-                                 
-    // DEBUG DUMP
-    FILE* f = fopen("debug_mel_dump.bin", "wb");
-    if (f) {
-        fwrite(mel.data(), sizeof(float), mel.size(), f);
-        fclose(f);
-        fprintf(stderr, "DEBUG: dumped %zu mel features\n", mel.size());
-    }
-    
     return mel;
 }
 
@@ -676,44 +670,30 @@ static ggml_tensor* nemotron_build_pre_encode(ggml_context* ctx0,
 
     // Stage 0: Conv2d(1, C, k=3, s=2) with causal padding
     ggml_tensor* cur = ggml_conv_2d(ctx0, w.conv0_w, causal_pad(mel), 2, 2, 0, 0, 1, 1);
-    ggml_set_name(cur, "stage0_conv");
     cur = ggml_add(ctx0, cur, bias_4d(w.conv0_b));
     cur = ggml_relu(ctx0, cur);
-    ggml_set_name(cur, "stage0_relu");
 
     // Stage 2: DW Conv2d(C, k=3, s=2) with causal padding
-    ggml_tensor* conv2_w_f32 = ggml_cast(ctx0, w.conv2_w, GGML_TYPE_F32);
-    ggml_tensor* conv2_w_4d = ggml_reshape_4d(ctx0, conv2_w_f32, 3, 3, 1, subsampling_channels);
-    cur = ggml_conv_2d_dw_direct(ctx0, conv2_w_4d, causal_pad(cur), 2, 2, 0, 0, 1, 1);
-    ggml_set_name(cur, "stage2_dwconv");
+    cur = ggml_conv_2d_dw(ctx0, w.conv2_w, causal_pad(cur), 2, 2, 0, 0, 1, 1);
     cur = ggml_cont(ctx0, cur);
     ggml_tensor* bias2 = bias_4d(w.conv2_b);
     cur = ggml_add(ctx0, cur, bias2);
-    cur = ggml_relu(ctx0, cur);
-    ggml_set_name(cur, "stage2_relu");
 
     // Stage 3: PW Conv2d(C, C, k=1, s=1)
     cur = ggml_conv_2d(ctx0, w.conv3_w, cur, 1, 1, 0, 0, 1, 1);
-    ggml_set_name(cur, "stage3_conv");
     cur = ggml_add(ctx0, cur, bias_4d(w.conv3_b));
     cur = ggml_relu(ctx0, cur);
 
     // Stage 5: DW Conv2d(C, k=3, s=2) with causal padding
-    ggml_tensor* conv5_w_f32 = ggml_cast(ctx0, w.conv5_w, GGML_TYPE_F32);
-    ggml_tensor* conv5_w_4d = ggml_reshape_4d(ctx0, conv5_w_f32, 3, 3, 1, subsampling_channels);
-    cur = ggml_conv_2d_dw_direct(ctx0, conv5_w_4d, causal_pad(cur), 2, 2, 0, 0, 1, 1);
-    ggml_set_name(cur, "stage5_dwconv");
+    cur = ggml_conv_2d_dw(ctx0, w.conv5_w, causal_pad(cur), 2, 2, 0, 0, 1, 1);
     cur = ggml_cont(ctx0, cur);
     ggml_tensor* bias5 = bias_4d(w.conv5_b);
     cur = ggml_add(ctx0, cur, bias5);
-    cur = ggml_relu(ctx0, cur);
-    ggml_set_name(cur, "stage5_relu");
 
     // Stage 6: PW Conv2d(C, C, k=1, s=1)
     cur = ggml_conv_2d(ctx0, w.conv6_w, cur, 1, 1, 0, 0, 1, 1);
     cur = ggml_add(ctx0, cur, bias_4d(w.conv6_b));
     cur = ggml_relu(ctx0, cur);
-    ggml_set_name(cur, "stage6_relu");
 
     const int H3 = (int)cur->ne[1];
     const int W3 = (int)cur->ne[0];
@@ -722,14 +702,12 @@ static ggml_tensor* nemotron_build_pre_encode(ggml_context* ctx0,
     // Permute: (W, H, C, N) -> (W, C, H, N) so reshape collapses W*C into feature dim
     cur = ggml_cont(ctx0, ggml_permute(ctx0, cur, 0, 2, 1, 3));
     cur = ggml_reshape_2d(ctx0, cur, W3 * C, H3);
-    ggml_set_name(cur, "pre_matmul");
 
     // Dequantize out_w to F32: the quantized (Q4_K) batched mul_mat kernel
     // produces identical outputs for all input columns when B.ne[1]>1.
     // Casting to F32 forces the correct general matmul path.
     ggml_tensor* out_w_f32 = ggml_cast(ctx0, w.out_w, GGML_TYPE_F32);
     ggml_tensor* matmul_result = ggml_mul_mat(ctx0, out_w_f32, cur);
-    ggml_set_name(matmul_result, "post_matmul");
     cur = ggml_add(ctx0, matmul_result, w.out_b);
 
     if (out_T_enc) *out_T_enc = H3;
@@ -767,7 +745,7 @@ static std::vector<float> build_rel_pos_enc(int T, int d_model) {
 // Windowed Attention Mask for Cache-Aware Streaming
 // ============================================================================
 
-static std::vector<ggml_fp16_t> build_window_mask(int T, int left, int right) {
+static std::vector<ggml_fp16_t> build_window_mask(int T, int valid_T, int left, int right) {
     const int chunk_size = right + 1;
     const int left_chunks_num = left >= 0 ? left / chunk_size : 10000;
     
@@ -780,7 +758,7 @@ static std::vector<ggml_fp16_t> build_window_mask(int T, int left, int right) {
         for (int k = 0; k < T; k++) {
             int k_chunk = k / chunk_size;
             int diff = q_chunk - k_chunk;
-            bool visible = (diff >= 0) && (diff <= left_chunks_num);
+            bool visible = k < valid_T && (diff >= 0) && (diff <= left_chunks_num);
             mask[(size_t)q * T + k] = visible ? zero : neg_inf;
         }
     }
@@ -806,32 +784,17 @@ static ggml_tensor* nemotron_build_block_streaming(
     int conv_kernel,
     int d_model,
     bool xscaling,
-    ggml_tensor* window_mask,
-    int layer_idx) {
+    ggml_tensor* window_mask) {
     
     const int T_total = T_cache + T_new;
     const float eps = 1e-5f;
     
-    fprintf(stderr, "DEBUG BLOCK: Start, new_in shape: (%d, %d), T_new=%d, T_cache=%d\n",
-            (int)new_in->ne[0], (int)new_in->ne[1], T_new, T_cache);
-    
     // ---- FFN1 (half-step) ----
-    fprintf(stderr, "DEBUG BLOCK: FFN1 start\n");
     ggml_tensor* norm1 = ggml_norm_affine(ctx0, new_in, e.norm_ff1_w, e.norm_ff1_b, eps);
-    fprintf(stderr, "DEBUG BLOCK: After norm_affine\n");
-    
-    fprintf(stderr, "DEBUG BLOCK: ff1_l1_w shape: (%d, %d)\n",
-            (int)e.ff1_l1_w->ne[0], (int)e.ff1_l1_w->ne[1]);
     ggml_tensor* ff1 = ggml_mul_mat(ctx0, e.ff1_l1_w, norm1);
-    fprintf(stderr, "DEBUG BLOCK: After ff1 mul_mat, shape: (%d, %d)\n",
-            (int)ff1->ne[0], (int)ff1->ne[1]);
     if (e.ff1_l1_b) ff1 = ggml_add(ctx0, ff1, e.ff1_l1_b);
-    fprintf(stderr, "DEBUG BLOCK: After ff1 bias add\n");
     ff1 = ggml_silu(ctx0, ff1);
-    fprintf(stderr, "DEBUG BLOCK: After silu, ff1 shape: (%d, %d), ff1_l2_w shape: (%d, %d)\n",
-            (int)ff1->ne[0], (int)ff1->ne[1], (int)e.ff1_l2_w->ne[0], (int)e.ff1_l2_w->ne[1]);
     ff1 = ggml_mul_mat(ctx0, e.ff1_l2_w, ff1);
-    fprintf(stderr, "DEBUG BLOCK: After ff1_l2 mul_mat\n");
     if (e.ff1_l2_b) ff1 = ggml_add(ctx0, ff1, e.ff1_l2_b);
     ff1 = ggml_scale(ctx0, ff1, 0.5f);
     
@@ -841,35 +804,19 @@ static ggml_tensor* nemotron_build_block_streaming(
     ggml_tensor* attn_in = cache_ch ? ggml_concat(ctx0, cache_ch, res1, 1) : res1;
     
     // ---- Attention ----
-    fprintf(stderr, "DEBUG BLOCK: Attention start, attn_in shape: (%d, %d)\n",
-            (int)attn_in->ne[0], (int)attn_in->ne[1]);
     ggml_tensor* norm_attn = ggml_norm_affine(ctx0, attn_in, e.norm_attn_w, e.norm_attn_b, eps);
-    fprintf(stderr, "DEBUG BLOCK: After norm_attn, shape: (%d, %d)\n",
-            (int)norm_attn->ne[0], (int)norm_attn->ne[1]);
-    
-    fprintf(stderr, "DEBUG BLOCK: attn_q_w shape: (%d, %d)\n",
-            (int)e.attn_q_w->ne[0], (int)e.attn_q_w->ne[1]);
     ggml_tensor* Q = ggml_mul_mat(ctx0, e.attn_q_w, norm_attn);
-    fprintf(stderr, "DEBUG BLOCK: Q created, shape: (%d, %d)\n",
-            (int)Q->ne[0], (int)Q->ne[1]);
     ggml_tensor* K = ggml_mul_mat(ctx0, e.attn_k_w, norm_attn);
-    fprintf(stderr, "DEBUG BLOCK: K created\n");
     ggml_tensor* V = ggml_mul_mat(ctx0, e.attn_v_w, norm_attn);
-    fprintf(stderr, "DEBUG BLOCK: V created\n");
     
     if (e.attn_q_b) Q = ggml_add(ctx0, Q, e.attn_q_b);
     if (e.attn_k_b) K = ggml_add(ctx0, K, e.attn_k_b);
     if (e.attn_v_b) V = ggml_add(ctx0, V, e.attn_v_b);
-    fprintf(stderr, "DEBUG BLOCK: After Q/K/V bias adds\n");
 
     // Reshape for multi-head: (d, T) -> (head_dim, n_heads, T)
     Q = ggml_reshape_3d(ctx0, Q, head_dim, n_heads, T_total);
     K = ggml_reshape_3d(ctx0, K, head_dim, n_heads, T_total);
     V = ggml_reshape_3d(ctx0, V, head_dim, n_heads, T_total);
-    fprintf(stderr, "DEBUG BLOCK: After reshape, Q:(%d,%d,%d) K:(%d,%d,%d) V:(%d,%d,%d)\n",
-            (int)Q->ne[0], (int)Q->ne[1], (int)Q->ne[2],
-            (int)K->ne[0], (int)K->ne[1], (int)K->ne[2],
-            (int)V->ne[0], (int)V->ne[1], (int)V->ne[2]);
     
     // Q, K: permute to (head_dim, T, n_heads) for K @ Q
     Q = ggml_cont(ctx0, ggml_permute(ctx0, Q, 0, 2, 1, 3));  // (head_dim, T, n_heads)
@@ -878,10 +825,6 @@ static ggml_tensor* nemotron_build_block_streaming(
     // Original V after reshape is (head_dim, n_heads, T_total) -> dim0=head_dim, dim1=n_heads, dim2=T_total
     // We want dim0=head_dim, dim1=T_total, dim2=n_heads -> permute(0, 2, 1, 3)
     V = ggml_cont(ctx0, ggml_permute(ctx0, V, 0, 2, 1, 3));
-    fprintf(stderr, "DEBUG BLOCK: After permute, Q:(%d,%d,%d) K:(%d,%d,%d) V:(%d,%d,%d)\n",
-            (int)Q->ne[0], (int)Q->ne[1], (int)Q->ne[2],
-            (int)K->ne[0], (int)K->ne[1], (int)K->ne[2],
-            (int)V->ne[0], (int)V->ne[1], (int)V->ne[2]);
     
     // Relative positional encoding: R = attn_pos_w @ pos_enc
     // pos_enc: (d_model, 2T-1), R: (d_model, 2T-1) -> reshape to (head_dim, n_heads, 2T-1)
@@ -974,40 +917,22 @@ static ggml_tensor* nemotron_build_block_streaming(
     }
     
     ggml_tensor* res2 = ggml_add(ctx0, res1, attn_out);
-    char name_buf[32];
-    snprintf(name_buf, sizeof(name_buf), "res2_l%d", layer_idx);
-    ggml_set_name(res2, name_buf);
 
     // ---- Conv Module with LayerNorm ----
-    fprintf(stderr, "DEBUG BLOCK: Conv start, res2 shape: (%d, %d)\n",
-            (int)res2->ne[0], (int)res2->ne[1]);
     ggml_tensor* norm_conv = ggml_norm_affine(ctx0, res2, e.norm_conv_w, e.norm_conv_b, eps);
     
     // Pointwise 1 - reshape weight from 1D to 2D for GLU
     ggml_tensor* pw1_w = ggml_reshape_2d(ctx0, e.conv_pw1_w, d_model, 2 * d_model);
-    fprintf(stderr, "DEBUG BLOCK: pw1_w reshaped to: (%d, %d)\n",
-            (int)pw1_w->ne[0], (int)pw1_w->ne[1]);
     ggml_tensor* conv = ggml_mul_mat(ctx0, pw1_w, norm_conv);
-    fprintf(stderr, "DEBUG BLOCK: After conv_pw1 mul_mat, conv shape: (%d, %d)\n",
-            (int)conv->ne[0], (int)conv->ne[1]);
-    if (e.conv_pw1_b) {
-        fprintf(stderr, "DEBUG BLOCK: conv_pw1_b shape: (%d)\n", (int)e.conv_pw1_b->ne[0]);
-        conv = ggml_add(ctx0, conv, e.conv_pw1_b);
-    }
-    fprintf(stderr, "DEBUG BLOCK: After conv_pw1 bias add\n");
-    conv = ggml_glu(ctx0, conv, GGML_GLU_OP_SWIGLU, false);  // GLU activation (gate in second half)
-    fprintf(stderr, "DEBUG BLOCK: After GLU, conv shape: (%d, %d)\n",
-            (int)conv->ne[0], (int)conv->ne[1]);
+    if (e.conv_pw1_b) conv = ggml_add(ctx0, conv, e.conv_pw1_b);
+    conv = core_conformer::ggml_siglu_swapped(ctx0, conv);
     
     // Prepend conv cache for depthwise conv
     if (conv_cache_in) {
         conv = ggml_concat(ctx0, conv_cache_in, conv, 1);  // (d, K-1+T_new)
-        fprintf(stderr, "DEBUG BLOCK: After concat with conv_cache\n");
     }
     
     // Depthwise conv (causal) - use conv_2d_dw_direct workaround like fastconformer
-    fprintf(stderr, "DEBUG BLOCK: DW Conv using conv_2d_dw_direct workaround\n");
-
     // Reshape weight from (K, 1, C) to (K, 1, 1, C) for conv_2d_dw_direct
     ggml_tensor* dw_w_f32 = ggml_cast(ctx0, e.conv_dw_w, GGML_TYPE_F32);
     ggml_tensor* dw_w_4d = ggml_reshape_4d(ctx0, dw_w_f32, conv_kernel, 1, 1, d_model);
@@ -1027,51 +952,26 @@ static ggml_tensor* nemotron_build_block_streaming(
     conv = ggml_cont(ctx0, ggml_permute(ctx0, conv, 1, 2, 0, 3));
     conv = ggml_reshape_2d(ctx0, conv, d_model, T_conv);
 
-    fprintf(stderr, "DEBUG BLOCK: After conv_2d_dw_direct\n");
     if (e.conv_dw_b) conv = ggml_add(ctx0, conv, e.conv_dw_b);
-    fprintf(stderr, "DEBUG BLOCK: After conv_dw bias add\n");
     
     // LayerNorm (Nemotron-specific!)
     conv = ggml_norm_affine(ctx0, conv, e.conv_ln_w, e.conv_ln_b, eps);
-    fprintf(stderr, "DEBUG BLOCK: After conv LayerNorm\n");
     conv = ggml_silu(ctx0, conv);
-    fprintf(stderr, "DEBUG BLOCK: After conv silu\n");
     
     // Pointwise 2
-    fprintf(stderr, "DEBUG BLOCK: conv_pw2_w original shape: (%d), conv shape: (%d, %d)\n",
-            (int)e.conv_pw2_w->ne[0],
-            (int)conv->ne[0], (int)conv->ne[1]);
     // Reshape conv_pw2_w from 1D (d_model*d_model,) to 2D (d_model, d_model)
     ggml_tensor* pw2_w_reshaped = ggml_reshape_2d(ctx0, e.conv_pw2_w, d_model, d_model);
-    fprintf(stderr, "DEBUG BLOCK: pw2_w reshaped to: (%d, %d)\n",
-            (int)pw2_w_reshaped->ne[0], (int)pw2_w_reshaped->ne[1]);
     conv = ggml_mul_mat(ctx0, pw2_w_reshaped, conv);
-    fprintf(stderr, "DEBUG BLOCK: After conv_pw2, conv shape: (%d, %d)\n",
-            (int)conv->ne[0], (int)conv->ne[1]);
-    fprintf(stderr, "DEBUG BLOCK: After conv_pw2\n");
     if (e.conv_pw2_b) conv = ggml_add(ctx0, conv, e.conv_pw2_b);
     
     ggml_tensor* res3 = ggml_add(ctx0, res2, conv);
-    snprintf(name_buf, sizeof(name_buf), "res3_l%d", layer_idx);
-    ggml_set_name(res3, name_buf);
-    fprintf(stderr, "DEBUG BLOCK: res3 created\n");
     
     // ---- FFN2 (half-step) ----
-    fprintf(stderr, "DEBUG BLOCK: FFN2 start\n");
     ggml_tensor* norm2 = ggml_norm_affine(ctx0, res3, e.norm_ff2_w, e.norm_ff2_b, eps);
-    
-    fprintf(stderr, "DEBUG BLOCK: ff2_l1_w shape: (%d, %d), norm2 shape: (%d, %d)\n",
-            (int)e.ff2_l1_w->ne[0], (int)e.ff2_l1_w->ne[1],
-            (int)norm2->ne[0], (int)norm2->ne[1]);
     ggml_tensor* ff2 = ggml_mul_mat(ctx0, e.ff2_l1_w, norm2);
-    fprintf(stderr, "DEBUG BLOCK: After ff2_l1\n");
     if (e.ff2_l1_b) ff2 = ggml_add(ctx0, ff2, e.ff2_l1_b);
     ff2 = ggml_silu(ctx0, ff2);
-    fprintf(stderr, "DEBUG BLOCK: ff2_l2_w shape: (%d, %d), ff2 shape: (%d, %d)\n",
-            (int)e.ff2_l2_w->ne[0], (int)e.ff2_l2_w->ne[1],
-            (int)ff2->ne[0], (int)ff2->ne[1]);
     ff2 = ggml_mul_mat(ctx0, e.ff2_l2_w, ff2);
-    fprintf(stderr, "DEBUG BLOCK: After ff2_l2\n");
     if (e.ff2_l2_b) ff2 = ggml_add(ctx0, ff2, e.ff2_l2_b);
     ff2 = ggml_scale(ctx0, ff2, 0.5f);
     
@@ -1088,38 +988,27 @@ static ggml_tensor* nemotron_build_block_streaming(
 // ============================================================================
 
 static ggml_tensor* nemotron_build_prompt_kernel(ggml_context* ctx0,
+                                                 ggml_tensor* encoded,
                                                  int prompt_id,
                                                  const nemotron_prompt_kernel& pk,
                                                  int num_prompts_hp,
                                                  int d_model) {
     if (!pk.l0_w || !pk.l2_w) return nullptr;
-    
-    int actual_num_prompts = (int)pk.l0_w->ne[0];
-    
-    fprintf(stderr, "DEBUG PROMPT: l0_w shape=(%d, %d), l2_w shape=(%d, %d), num_prompts_hp=%d, actual=%d\n",
-            (int)pk.l0_w->ne[0], (int)pk.l0_w->ne[1], (int)pk.l2_w->ne[0], (int)pk.l2_w->ne[1], num_prompts_hp, actual_num_prompts);
 
-    // Create one-hot encoding tensor as a graph input
-    // NOTE: Can't use ggml_set_zero/ggml_set_f32_1d with no_alloc=true
-    // Instead, create a named input tensor and set its data later
-    ggml_tensor* one_hot = ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, actual_num_prompts);
+    const int frames = static_cast<int>(encoded->ne[1]);
+    ggml_tensor* one_hot = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, num_prompts_hp, frames);
     ggml_set_name(one_hot, "prompt_one_hot");
     ggml_set_input(one_hot);
-    
-    fprintf(stderr, "DEBUG PROMPT: one_hot shape=(%d)\n", (int)one_hot->ne[0]);
-    
-    // Layer 0: num_prompts → prompt_kernel_in
-    ggml_tensor* h = ggml_mul_mat(ctx0, pk.l0_w, one_hot);
-    fprintf(stderr, "DEBUG PROMPT: After first mul_mat\n");
+
+    ggml_tensor* prompt_features = ggml_concat(ctx0, encoded, one_hot, 0);
+    ggml_tensor* h = ggml_mul_mat(ctx0, pk.l0_w, prompt_features);
     if (pk.l0_b) h = ggml_add(ctx0, h, pk.l0_b);
     h = ggml_relu(ctx0, h);
-    
-    // Layer 2: prompt_kernel_in → d_model
+
     h = ggml_mul_mat(ctx0, pk.l2_w, h);
-    fprintf(stderr, "DEBUG PROMPT: After second mul_mat\n");
     if (pk.l2_b) h = ggml_add(ctx0, h, pk.l2_b);
-    
-    return h;  // (d_model,) vector to add to encoder output
+
+    return h;
 }
 
 // ============================================================================
@@ -1130,8 +1019,6 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
                                           const float* samples,
                                           int n_samples) {
     
-    fprintf(stderr, "DEBUG: nemotron_encode START\n");
-    
     const auto& hp = ctx->model.hparams;
     const int d_model = (int)hp.d_model;
     const int n_layers = (int)hp.n_layers;
@@ -1140,15 +1027,12 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     const int conv_kernel = (int)hp.conv_kernel;
     
     // Compute mel spectrogram
-    fprintf(stderr, "DEBUG: Computing mel spectrogram...\n");
     int T_mel = 0;
     auto mel_data = nemotron_compute_mel(ctx, samples, n_samples, T_mel);
     if (mel_data.empty()) {
         fprintf(stderr, "nemotron: mel computation failed\n");
         return {};
     }
-    
-    fprintf(stderr, "DEBUG: Mel spectrogram computed, T_mel=%d\n", T_mel);
     
     // Initialize scheduler if needed (lazy initialization)
     if (!ctx->sched) {
@@ -1162,13 +1046,11 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     }
     
     // Initialize compute meta buffer if needed
-    fprintf(stderr, "DEBUG: Initializing compute meta buffer...\n");
     if (ctx->compute_meta.empty()) {
         // Allocate larger buffer for 24 encoder layers - increased from 8192 to 32768
         ctx->compute_meta.resize(ggml_tensor_overhead() * 32768 + ggml_graph_overhead_custom(32768, false));
     }
     
-    fprintf(stderr, "DEBUG: Creating ggml context...\n");
     // Build computation graph
     struct ggml_init_params params = {
         /*.mem_size   =*/ ctx->compute_meta.size(),
@@ -1188,14 +1070,18 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     int T_enc = 0;
     ggml_tensor* enc = nemotron_build_pre_encode(ctx0, mel, ctx->model.pre_encode,
                                                  hp.subsampling_channels, &T_enc);
-    ggml_set_name(enc, "enc_subsampling");
+    int valid_T_enc = std::min(T_mel, n_samples / static_cast<int>(hp.hop_length));
+    for (uint32_t factor = hp.subsampling_factor; factor > 1; factor >>= 1) {
+        valid_T_enc = valid_T_enc / 2 + 1;
+    }
+    valid_T_enc = std::min(valid_T_enc, T_enc);
     
     // Get attention context window
     const int left = hp.att_context_left[ctx->att_context_preset];
     const int right = hp.att_context_right[ctx->att_context_preset];
     
     // Build window mask (T, T, 1) F16 for streaming attention
-    auto mask_data = build_window_mask(T_enc, left, right);
+    auto mask_data = build_window_mask(T_enc, valid_T_enc, left, right);
     ggml_tensor* window_mask = ggml_new_tensor_3d(ctx0, GGML_TYPE_F16, T_enc, T_enc, 1);
     ggml_set_name(window_mask, "window_mask");
     ggml_set_input(window_mask);
@@ -1211,25 +1097,24 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
         enc = nemotron_build_block_streaming(ctx0, enc, nullptr, nullptr, pos_enc,
                                             T_enc, 0, ctx->model.enc[i],
                                             n_heads, head_dim, conv_kernel,
-                                            d_model, hp.xscaling, window_mask, i);
+                                            d_model, hp.xscaling, window_mask);
     }
     
-    // Prompt kernel (language conditioning)
     if (ctx->model.prompt_kernel.l0_w) {
-        ggml_tensor* prompt_vec = nemotron_build_prompt_kernel(ctx0, ctx->prompt_id,
-                                                               ctx->model.prompt_kernel,
-                                                               hp.num_prompts, d_model);
-        if (prompt_vec) {
-            prompt_vec = ggml_reshape_2d(ctx0, prompt_vec, d_model, 1);
-            ggml_tensor* prompt_vec_exp = ggml_repeat(ctx0, prompt_vec, enc);
-            enc = ggml_add(ctx0, enc, prompt_vec_exp);
+        ggml_tensor* conditioned = nemotron_build_prompt_kernel(
+            ctx0, enc, ctx->prompt_id, ctx->model.prompt_kernel, hp.num_prompts, d_model);
+        if (!conditioned) {
+            fprintf(stderr, "nemotron: failed to build language prompt projection\n");
+            ggml_free(ctx0);
+            return {};
         }
+        enc = conditioned;
     }
     
     // Mark output
     ggml_set_name(enc, "enc_out");
     ggml_set_output(enc);
-    
+
     // Build forward graph
     ggml_build_forward_expand(gf, enc);
     
@@ -1262,92 +1147,24 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     // Set prompt one-hot encoding
     ggml_tensor* one_hot_in = ggml_graph_get_tensor(gf, "prompt_one_hot");
     if (one_hot_in) {
-        int actual_num_prompts = (int)one_hot_in->ne[0];
-        std::vector<float> one_hot_data((size_t)actual_num_prompts, 0.0f);
-        if (ctx->prompt_id >= 0 && ctx->prompt_id < actual_num_prompts) {
-            one_hot_data[ctx->prompt_id] = 1.0f;
+        const int num_prompts = static_cast<int>(one_hot_in->ne[0]);
+        const int frames = static_cast<int>(one_hot_in->ne[1]);
+        std::vector<float> one_hot_data(static_cast<size_t>(num_prompts) * frames, 0.0f);
+        if (ctx->prompt_id >= 0 && ctx->prompt_id < num_prompts) {
+            for (int frame = 0; frame < frames; ++frame) {
+                one_hot_data[static_cast<size_t>(frame) * num_prompts + ctx->prompt_id] = 1.0f;
+            }
         }
         ggml_backend_tensor_set(one_hot_in, one_hot_data.data(), 0, one_hot_data.size() * sizeof(float));
     }
 
-    // CHECK INPUT TENSORS BEFORE COMPUTE
-    if (mel_in) {
-        std::vector<float> tmp(ggml_nelements(mel_in));
-        ggml_backend_tensor_get(mel_in, tmp.data(), 0, tmp.size() * sizeof(float));
-        fprintf(stderr, "DEBUG BEFORE COMPUTE: mel_input[0]=%f, mel_input[%d]=%f\n", tmp[0], (int)tmp.size()/2, tmp[tmp.size()/2]);
-    }
-    
     // Compute graph
     if (ggml_backend_sched_graph_compute(ctx->sched, gf) != GGML_STATUS_SUCCESS) {
         fprintf(stderr, "nemotron: encoder graph compute failed\n");
         ggml_free(ctx0);
         return {};
     }
-    
-    // DEBUG: analyze mel_input explicitly
-    ggml_tensor* debug_mel = ggml_graph_get_tensor(gf, "mel_input");
-    if (debug_mel) {
-        std::vector<float> data(ggml_nelements(debug_mel));
-        ggml_backend_tensor_get(debug_mel, data.data(), 0, data.size() * sizeof(float));
-        float d = 0;
-        int T = debug_mel->ne[1];
-        int d_mod = debug_mel->ne[0];
-        if (T > 10) {
-            for (int k = 0; k < d_mod; k++) {
-                float a = data[k];
-                float b = data[(T/2) * d_mod + k];
-                d += (a-b)*(a-b);
-            }
-            fprintf(stderr, "DEBUG AFTER COMPUTE: mel_input[0]=%f, fmid[0]=%f, L2(f0,fmid)=%f\n", data[0], data[(T/2) * d_mod], sqrtf(d));
-        }
-    }
-    
-    // DEBUG: analyze intermediate tensors for collapse
-    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
-        ggml_tensor* t = ggml_graph_node(gf, i);
-        if (!t || !t->name) continue;
-        bool want = (strstr(t->name, "res2") || strstr(t->name, "res3") ||
-                     strcmp(t->name, "enc_subsampling") == 0 ||
-                     strcmp(t->name, "stage0_relu") == 0 ||
-                     strcmp(t->name, "stage2_relu") == 0 ||
-                     strcmp(t->name, "stage3_conv") == 0 ||
-                     strcmp(t->name, "stage5_relu") == 0 ||
-                     strcmp(t->name, "stage6_relu") == 0 ||
-                     strcmp(t->name, "pre_matmul") == 0 ||
-                     strcmp(t->name, "post_matmul") == 0);
-        if (!want) continue;
 
-        std::vector<float> data(ggml_nelements(t));
-        ggml_backend_tensor_get(t, data.data(), 0, data.size() * sizeof(float));
-
-        // For 4D tensors from conv (W, H, C, N): time is ne[1], feature stride = ne[0]
-        // For 2D tensors (feature, T): time is ne[1], feature stride = ne[0]
-        // In both cases ne[1] is the time dimension (or outer spatial dim).
-        // For 4D, we must step over full (W*H*C) per frame — but after cont the
-        // layout is (W, C, T) for pre_matmul (2D). For conv 4D, stride between
-        // time steps is ne[0] (W) elements.
-        int nd = (int)ggml_n_dims(t);
-        int T  = (nd >= 2) ? (int)t->ne[1] : 1;
-        int W  = (int)t->ne[0];
-        // For 4D (W,H,C,N) layout the stride between H=time steps in memory is W
-        // For 2D (features, T) the stride between T steps is W=features
-        // Both: offset(t) = t * W — correct for 2D; for 4D only gives c=0 slice.
-        if (T > 10) {
-            // Compare frame 0 vs frame T/2 across full ne[0] (first channel for 4D)
-            float d = 0.0f;
-            int stride = W; // elements between consecutive time steps
-            for (int k = 0; k < W; k++) {
-                float a = data[k];
-                float b = data[(T/2) * stride + k];
-                d += (a-b)*(a-b);
-            }
-            fprintf(stderr, "DEBUG COLLAPSE: node %d (%s) dims=(%lld,%lld,%lld) L2(f0,fmid)=%f  v0=%f vmid=%f\n",
-                    i, t->name,
-                    (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2],
-                    sqrtf(d), data[0], data[(T/2)*stride]);
-        }
-    }
-    
     // Get output tensor
     ggml_tensor* out = ggml_graph_get_tensor(gf, "enc_out");
     if (!out) {
@@ -1356,7 +1173,7 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
         return {};
     }
     
-    std::vector<float> enc_out((size_t)T_enc * d_model);
+    std::vector<float> enc_out((size_t)valid_T_enc * d_model);
     ggml_backend_tensor_get(out, enc_out.data(), 0, enc_out.size() * sizeof(float));
     ggml_free(ctx0);
     return enc_out;
@@ -1492,6 +1309,108 @@ void nemotron_result_free(nemotron_result* r) {
     delete r;
 }
 
+static std::string nemotron_spiece_to_text(const std::string& piece) {
+    std::string text = piece;
+    size_t pos = 0;
+    while ((pos = text.find("\xE2\x96\x81", pos)) != std::string::npos) {
+        text.replace(pos, 3, " ");
+        ++pos;
+    }
+    return text;
+}
+
+static bool nemotron_is_language_marker(const std::string& token) {
+    return token.size() == 7 &&
+        token[0] == '<' && token[3] == '-' && token[6] == '>' &&
+        std::isalpha(static_cast<unsigned char>(token[1])) &&
+        std::isalpha(static_cast<unsigned char>(token[2])) &&
+        std::isalpha(static_cast<unsigned char>(token[4])) &&
+        std::isalpha(static_cast<unsigned char>(token[5]));
+}
+
+static void nemotron_remove_language_markers(
+    std::vector<core_rnnt::Token>& tokens,
+    const std::vector<std::string>& id_to_token) {
+    tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [&](const auto& token) {
+        return token.id >= 0 && token.id < static_cast<int>(id_to_token.size()) &&
+            nemotron_is_language_marker(id_to_token[token.id]);
+    }), tokens.end());
+}
+
+static std::string nemotron_decode_text(const std::vector<core_rnnt::Token>& tokens,
+                                        const std::vector<std::string>& id_to_token) {
+    std::string text;
+    for (const auto& token : tokens) {
+        if (token.id >= 0 && token.id < static_cast<int>(id_to_token.size())) {
+            const auto& piece = id_to_token[token.id];
+            if (!nemotron_is_language_marker(piece)) {
+                text += nemotron_spiece_to_text(piece);
+            }
+        }
+    }
+
+    std::string normalized;
+    bool pending_space = false;
+    for (char character : text) {
+        if (character == ' ') {
+            pending_space = !normalized.empty();
+        } else {
+            if (pending_space) normalized += ' ';
+            normalized += character;
+            pending_space = false;
+        }
+    }
+    return normalized;
+}
+
+static std::vector<nemotron_word_data> nemotron_group_words(
+    const std::vector<core_rnnt::Token>& tokens,
+    const std::vector<std::string>& id_to_token) {
+    std::vector<nemotron_word_data> words;
+    nemotron_word_data current = {};
+    bool have_current = false;
+    float probability_sum = 0.0f;
+    int probability_count = 0;
+
+    auto flush = [&]() {
+        if (!have_current) return;
+        current.p = probability_count ? probability_sum / probability_count : 0.0f;
+        words.push_back(current);
+        current = {};
+        have_current = false;
+        probability_sum = 0.0f;
+        probability_count = 0;
+    };
+
+    for (const auto& token : tokens) {
+        if (token.id < 0 || token.id >= static_cast<int>(id_to_token.size())) continue;
+        const auto& raw_piece = id_to_token[token.id];
+        if (nemotron_is_language_marker(raw_piece)) continue;
+        const std::string piece = nemotron_spiece_to_text(raw_piece);
+        if (piece.empty()) continue;
+
+        const bool starts_word = piece.front() == ' ';
+        if (starts_word && have_current) flush();
+        if (piece == " ") continue;
+        if (!have_current) {
+            current.t0 = token.t0_cs;
+            have_current = true;
+        }
+        current.t1 = token.t1_cs;
+        probability_sum += token.p;
+        ++probability_count;
+
+        const char* text = piece.c_str() + (starts_word ? 1 : 0);
+        const size_t current_length = std::strlen(current.text);
+        const size_t available = sizeof(current.text) - current_length - 1;
+        const size_t length = std::min(std::strlen(text), available);
+        std::memcpy(current.text + current_length, text, length);
+        current.text[current_length + length] = '\0';
+    }
+    flush();
+    return words;
+}
+
 // ============================================================================
 // Transcription API
 // ============================================================================
@@ -1501,31 +1420,22 @@ char* nemotron_transcribe(nemotron_context* ctx,
                          int n_samples) {
     if (!ctx || !samples || n_samples <= 0) return nullptr;
     
-    fprintf(stderr, "DEBUG: Calling nemotron_encode\n");
     // Encode audio
     auto enc_frames = nemotron_encode(ctx, samples, n_samples);
-    fprintf(stderr, "DEBUG: nemotron_encode returned vector of size %zu\n", enc_frames.size());
     if (enc_frames.empty()) return nullptr;
     
     const int d_model = (int)ctx->model.hparams.d_model;
     const int T_enc = (int)enc_frames.size() / d_model;
     
     // RNN-T decode
-    fprintf(stderr, "DEBUG: Calling greedy_decode, T_enc=%d\n", T_enc);
     auto tokens = core_rnnt::greedy_decode(
         enc_frames.data(), T_enc, d_model,
         ctx->model.hparams.frame_dur_cs,
         ctx->model.hparams.blank_id,
         ctx->pred_w, ctx->joint_w, 0);
-    fprintf(stderr, "DEBUG: greedy_decode finished\n");
+    nemotron_remove_language_markers(tokens, ctx->vocab.id_to_token);
     
-    // Convert to text
-    std::string text;
-    for (const auto& tok : tokens) {
-        if (tok.id < (int)ctx->vocab.id_to_token.size()) {
-            text += ctx->vocab.id_to_token[tok.id];
-        }
-    }
+    const std::string text = nemotron_decode_text(tokens, ctx->vocab.id_to_token);
     
     return strdup(text.c_str());
 }
@@ -1544,24 +1454,23 @@ nemotron_result* nemotron_transcribe_ex(nemotron_context* ctx,
     const int T_enc = (int)enc_frames.size() / d_model;
     
     // Decode
-    fprintf(stderr, "DEBUG: Calling greedy_decode in _ex, T_enc=%d\n", T_enc);
     auto tokens = core_rnnt::greedy_decode(
         enc_frames.data(), T_enc, d_model,
         ctx->model.hparams.frame_dur_cs,
         ctx->model.hparams.blank_id,
         ctx->pred_w, ctx->joint_w, t_offset_cs);
-    fprintf(stderr, "DEBUG: greedy_decode in _ex finished\n");
+    nemotron_remove_language_markers(tokens, ctx->vocab.id_to_token);
+    const int64_t input_end_cs = t_offset_cs +
+        static_cast<int64_t>(n_samples) * 100 / ctx->model.hparams.sample_rate;
+    for (auto& token : tokens) {
+        token.t0_cs = std::min(token.t0_cs, input_end_cs);
+        token.t1_cs = std::min(token.t1_cs, input_end_cs);
+    }
     
     // Build result
     auto* result = new nemotron_result();
     
-    // Full text
-    std::string text;
-    for (const auto& tok : tokens) {
-        if (tok.id < (int)ctx->vocab.id_to_token.size()) {
-            text += ctx->vocab.id_to_token[tok.id];
-        }
-    }
+    const std::string text = nemotron_decode_text(tokens, ctx->vocab.id_to_token);
     result->text = strdup(text.c_str());
     
     // Tokens
@@ -1569,16 +1478,22 @@ nemotron_result* nemotron_transcribe_ex(nemotron_context* ctx,
     result->tokens = (nemotron_token_data*)malloc(tokens.size() * sizeof(nemotron_token_data));
     for (int i = 0; i < (int)tokens.size(); i++) {
         result->tokens[i].id = tokens[i].id;
-        strncpy(result->tokens[i].text, ctx->vocab.id_to_token[tokens[i].id].c_str(), 47);
-        result->tokens[i].text[47] = '\0';
+        const std::string token_text = nemotron_spiece_to_text(
+            ctx->vocab.id_to_token[tokens[i].id]);
+        strncpy(result->tokens[i].text, token_text.c_str(), sizeof(result->tokens[i].text) - 1);
+        result->tokens[i].text[sizeof(result->tokens[i].text) - 1] = '\0';
         result->tokens[i].t0 = tokens[i].t0_cs;
         result->tokens[i].t1 = tokens[i].t1_cs;
-        result->tokens[i].p = 1.0f / (1.0f + expf(-tokens[i].logit));
+        result->tokens[i].p = tokens[i].p;
     }
     
-    // Words (simple: split on space)
-    result->n_words = 0;
-    result->words = nullptr;
+    const auto words = nemotron_group_words(tokens, ctx->vocab.id_to_token);
+    result->n_words = static_cast<int>(words.size());
+    result->words = static_cast<nemotron_word_data*>(
+        calloc(words.empty() ? 1 : words.size(), sizeof(nemotron_word_data)));
+    if (!words.empty()) {
+        std::copy(words.begin(), words.end(), result->words);
+    }
     
     return result;
 }

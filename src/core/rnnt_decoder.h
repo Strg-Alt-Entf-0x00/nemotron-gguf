@@ -4,7 +4,7 @@
 //
 // Architecture:
 //   - Predictor: 2-layer LSTM (vocab embedding → 640 hidden → 640 hidden)
-//   - Joint Network: Linear projections + tanh activation
+//   - Joint Network: Linear projections + ReLU activation
 //   - Greedy Decoding: Emit tokens until blank
 //
 // RNN-T differs from TDT (Time-Duration Transducer):
@@ -89,7 +89,7 @@ void predictor_forward(int token_id,
 // RNN-T Joint Network
 // ============================================================================
 
-/// Compute joint logits: enc_proj + pred_proj → tanh → out_proj
+/// Compute joint logits: enc_proj + pred_proj → ReLU → out_proj
 /// @param enc_frame: Encoder output for one frame (d_model dimension)
 /// @param pred_vec: Predictor output (pred_hidden dimension)
 /// @param weights: Joint network weights
@@ -105,7 +105,7 @@ void joint_forward(const float* enc_frame,
 
 struct Token {
     int id;
-    float logit;
+    float p;
     int64_t t0_cs;  // Start time (centiseconds)
     int64_t t1_cs;  // End time (centiseconds)
 };
