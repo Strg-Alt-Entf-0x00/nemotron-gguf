@@ -1,0 +1,6 @@
+{
+  "model_name": "Nemotron 3.5 ASR Streaming 0.6B",
+  "head_type": "rnnt",
+  "source": "models/py/nemotron-3.5-asr-streaming-0.6b.nemo",
+  "output": "models/gguf/converted/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf"
+}

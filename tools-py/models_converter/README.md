@@ -1,0 +1,25 @@
+# Nemotron GGUF converter
+
+This project uses NVIDIA's `NeMo-Speech.cpp` ASR converter rather than
+maintaining a fork of its checkpoint conversion code. The upstream checkout is
+pinned to the commit in `UPSTREAM_COMMIT.txt`; it is downloaded locally by the
+setup script and is not included in this project.
+
+The local wrapper selects the Nemotron RNNT head, defaults to the downloaded
+`.nemo` checkpoint and writes a block-layout GGUF under `models/gguf/converted/`
+so it does not overwrite downloaded model files. The C++ loader accepts the
+upstream `asr.*` metadata and NeMo tensor names while retaining support for the
+project's existing GGUF naming.
+
+Run `tools-py\setup_models_converter.bat` once to fetch the pinned source and
+install its Python requirements in an isolated Python 3.12 environment. Then
+run `tools-py\convert_model_gguf.bat`. The converter dependencies and source
+checkpoint are separate from the C++ runtime.
+
+Use `tools-py\convert_model_gguf.bat --outtype q4_k` or `--outtype f16` to
+choose another output type supported by this runtime. Override the source or
+destination with `tools-py\convert_model_gguf.bat <source> --outfile
+<output.gguf>`.
+
+The upstream converter is Apache-2.0 licensed; the Nemotron checkpoint remains
+under OpenMDW-1.1. The pinned checkout contains the upstream license and notices.

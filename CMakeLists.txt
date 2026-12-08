@@ -1,0 +1,100 @@
+cmake_minimum_required(VERSION 3.21)
+
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
+project(NemotronASR VERSION 1.0.0 LANGUAGES C CXX)
+
+include(FetchContent)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+option(GGML_CUDA "Build GGML with the CUDA backend" OFF)
+option(GGML_METAL "Build GGML with the Metal backend" OFF)
+option(GGML_BUILD_TESTS "Build GGML tests" OFF)
+
+if(NOT TARGET ggml::ggml)
+    FetchContent_Declare(ggml
+        GIT_REPOSITORY https://github.com/ggml-org/ggml.git
+        GIT_TAG v0.15.1
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(ggml)
+endif()
+
+if(NOT DEFINED ggml_SOURCE_DIR)
+    message(FATAL_ERROR "Nemotron ASR requires GGML source headers; provide GGML through FetchContent.")
+endif()
+
+add_library(nemotron-asr STATIC
+    src/nemotron.cpp
+    src/core/rnnt_decoder.cpp
+    src/core/mel.cpp
+    src/core/gguf_loader.cpp
+    src/core/audio_resample.cpp
+)
+add_library(Nemotron::ASR ALIAS nemotron-asr)
+
+target_compile_features(nemotron-asr PUBLIC cxx_std_20)
+set_target_properties(nemotron-asr PROPERTIES
+    EXPORT_NAME ASR
+    POSITION_INDEPENDENT_CODE ON
+)
+
+target_include_directories(nemotron-asr
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${ggml_SOURCE_DIR}/src
+        ${ggml_BINARY_DIR}/src
+        ${ggml_BINARY_DIR}/include
+)
+
+target_link_libraries(nemotron-asr PUBLIC ggml::ggml)
+
+if(MSVC)
+    target_compile_options(nemotron-asr PRIVATE /utf-8)
+endif()
+
+install(TARGETS nemotron-asr
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(DIRECTORY include/nemotron
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+configure_package_config_file(
+    cmake/NemotronASRConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/NemotronASRConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NemotronASR
+)
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/NemotronASRConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/NemotronASRConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/NemotronASRConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NemotronASR
+)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(nemotron-public-api-smoke tests/public_api_smoke.cpp)
+    target_link_libraries(nemotron-public-api-smoke PRIVATE Nemotron::ASR)
+    if(WIN32)
+        add_custom_command(TARGET nemotron-public-api-smoke POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:ggml>"
+                "$<TARGET_FILE:ggml-base>"
+                "$<TARGET_FILE:ggml-cpu>"
+                "$<TARGET_FILE_DIR:nemotron-public-api-smoke>"
+        )
+    endif()
+    add_test(NAME nemotron-public-api-smoke COMMAND nemotron-public-api-smoke)
+endif()

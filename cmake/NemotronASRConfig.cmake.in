@@ -1,0 +1,16 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(ggml CONFIG REQUIRED)
+
+if(NOT TARGET Nemotron::ASR)
+    add_library(Nemotron::ASR STATIC IMPORTED)
+    set_target_properties(Nemotron::ASR PROPERTIES
+        IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/@CMAKE_STATIC_LIBRARY_PREFIX@nemotron-asr@CMAKE_STATIC_LIBRARY_SUFFIX@"
+        INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@"
+        INTERFACE_COMPILE_FEATURES cxx_std_20
+        INTERFACE_LINK_LIBRARIES ggml::ggml
+    )
+endif()
+
+check_required_components(NemotronASR)

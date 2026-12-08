@@ -1,0 +1,4 @@
+.venv-py312/
+upstream/
+__pycache__/
+*.py[cod]

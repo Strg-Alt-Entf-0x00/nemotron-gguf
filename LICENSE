@@ -1,0 +1,81 @@
+MIT License
+
+Copyright (c) 2026 Nemotron ASR GGUF Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+THIRD-PARTY LICENSES
+================================================================================
+
+This project uses the following third-party libraries:
+
+1. GGML (MIT License)
+   - Repository: https://github.com/ggml-org/ggml
+   - Copyright: GGML Contributors
+   - Used for: Neural network inference engine
+   - Fetched via: CMake FetchContent from GitHub
+
+================================================================================
+NVIDIA NEMOTRON MODEL LICENSE
+================================================================================
+
+The Nemotron 3.5 ASR Streaming (0.6B) model weights are subject to NVIDIA's
+license terms. Please refer to the model card on HuggingFace for details:
+
+https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+
+This software is compatible with the model but does not include the model
+weights. Users must download and agree to NVIDIA's license separately.
+
+================================================================================
+CUDA AND VULKAN
+================================================================================
+
+CUDA support is optional and requires NVIDIA CUDA Toolkit installation.
+CUDA is property of NVIDIA Corporation and subject to their license terms.
+
+Vulkan support is optional and requires Vulkan SDK installation.
+Vulkan is a trademark of The Khronos Group Inc.
+
+================================================================================
+ATTRIBUTION
+================================================================================
+
+If you use this software in your research or product, attribution is
+appreciated but not required:
+
+"Speech recognition powered by Nemotron ASR GGUF"
+https://github.com/<repository-url>
+
+For academic citations, please cite the original Nemotron paper and GGML:
+
+@article{nemotron2024,
+  title={Nemotron ASR: Fast Conformer-based Speech Recognition},
+  author={NVIDIA},
+  year={2024},
+  url={https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b}
+}
+
+@software{ggml2023,
+  title={GGML: Tensor Library for Machine Learning},
+  author={Georgi Gerganov and contributors},
+  year={2023},
+  url={https://github.com/ggml-org/ggml}
+}
