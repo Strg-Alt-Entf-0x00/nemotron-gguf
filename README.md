@@ -10,7 +10,7 @@ Applications provide mono, 16 kHz, floating-point PCM samples. Audio decoding, r
 - A C++20 compiler
 - Git, for fetching GGML
 
-GGML is fetched from its upstream Git repository at the pinned `v0.15.1` tag. CUDA and Metal backends are optional; CPU-only is the default.
+GGML is fetched from its upstream Git repository at the pinned `v1.2.0` tag. CUDA and Metal backends are optional; CPU-only is the default.
 
 ## Build and install
 
