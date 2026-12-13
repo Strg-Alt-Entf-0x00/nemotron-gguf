@@ -91,4 +91,10 @@ All WER values use the same 1,169 LibriSpeech reference words. The small WER dif
 
 All emitted word spans are bounded by the input clip. C++ word-boundary differences against NeMo have a 0 ms median and an 80 ms p95 end-boundary error (clip-edge clipping); this measures parity with NeMo alignments, **not** accuracy against human-annotated timing gold. The GGUF output omits NeMo's `<en-US>` control markers. No licensed singing corpus with lyric gold was evaluated, so karaoke lyric accuracy remains unverified.
 
-The benchmark used the 0.6B q8_0 GGUF (SHA-256 `d9dbb5c12b7017cbad8a7b97ae4436891596d4521bb2da2a8505d49f3a8ed73a`) on Windows with a Ryzen 7 9800X3D / RTX 3060 12 GB, MSVC 19.50, CUDA 13.3, and GGML 1.2.0. Detailed per-utterance results, scoring, and NeMo comparisons are in `.data/baseline/nemotron-cpu-2026-12-08.jsonl`, `.data/baseline/nemotron-cuda-2026-12-08.jsonl`, and the corresponding `*-report-2026-12-08.json` / `*-comparison-2026-12-08.json` files. Dataset provenance and the transcript manifest are in `.data/raw/audio/librispeech/wav`; the Hugging Face dataset card does not clearly state a license, so confirm usage terms before redistributing its files.
+The benchmark used the 0.6B q8_0 GGUF (SHA-256
+`d9dbb5c12b7017cbad8a7b97ae4436891596d4521bb2da2a8505d49f3a8ed73a`) on
+Windows with a Ryzen 7 9800X3D / RTX 3060 12 GB, MSVC 19.50, CUDA 13.3, and
+GGML 1.2.0. Individual audio fixtures and raw benchmark artifacts are not
+distributed with the public source. The Hugging Face dataset card does not
+clearly state a license; verify its terms before redistributing its files.
+
