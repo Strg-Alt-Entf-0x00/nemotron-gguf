@@ -14,17 +14,31 @@ GGML is fetched from its upstream Git repository at the pinned `v1.2.0` tag. CUD
 
 ## Build and install
 
+On Windows, the build script configures, builds, tests, and installs the CPU
+backend by default:
+
 ```powershell
-cmake -S . -B build -DCMAKE_INSTALL_PREFIX=install
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release
+.\build.ps1
+.\build.ps1 -Configuration Debug
+.\build.ps1 -Backend CUDA
 ```
 
-For CUDA, configure with `-DGGML_CUDA=ON` and an installed CUDA toolkit. Metal is available on Apple platforms with `-DGGML_METAL=ON`.
+For other platforms, configure and build with CMake 3.21 or newer, then run
+CTest and install using the generated build directory:
 
-On Windows, `build.bat` performs the same configure, build, and install steps. Use `build.bat debug` for a Debug build or `build.bat clean` to remove this project's `build` and `install` output directories.
-For deployment, include the GGML runtime DLLs from `install/bin` beside the application executable.
+```sh
+cmake -S . -B <build-directory> -DCMAKE_BUILD_TYPE=Release
+cmake --build <build-directory> --parallel
+ctest --test-dir <build-directory> --output-on-failure
+cmake --install <build-directory>
+```
+
+CUDA requires an installed CUDA toolkit and `-DGGML_CUDA=ON`; Metal is
+available on Apple platforms with `-DGGML_METAL=ON`.
+
+For deployment on Windows, include the GGML runtime DLLs from the installation
+binary directory beside the application executable. Build logs include a
+timestamp and the selected backend.
 
 ## Use from an application
 

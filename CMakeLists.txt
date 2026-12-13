@@ -6,6 +6,11 @@ endif()
 
 project(NemotronASR VERSION 1.0.0 LANGUAGES C CXX)
 
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/.dist/install"
+        CACHE PATH "Installation directory" FORCE)
+endif()
+
 include(FetchContent)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

@@ -1,2 +1,10 @@
-# Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve Windows line endings for native Windows scripts.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Use LF for cross-platform scripts and CI configuration.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
