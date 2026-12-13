@@ -107,4 +107,5 @@ contact the project owner through
 
 Nemotron model weights are governed by NVIDIA's separate OpenMDW-1.1 terms and
 are not included in this repository. Review the model card before downloading
-or using them.
+or using them. The installed package also includes the full MIT license for
+its GGML v1.2.0 dependency; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
