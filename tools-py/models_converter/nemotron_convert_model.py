@@ -43,7 +43,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not (UPSTREAM_DIR / "convert_model.py").is_file():
-        parser.error("NVIDIA converter is not set up; run tools-py\\setup_models_converter.bat first")
+        parser.error("NVIDIA converter is not set up; run tools-py\\nemotron_convert_model_gguf.bat")
 
     try:
         actual_commit = subprocess.run(
@@ -57,7 +57,7 @@ def main() -> int:
     if actual_commit != pinned_commit:
         parser.error(
             f"NVIDIA converter checkout is {actual_commit}, expected pinned commit {pinned_commit}; "
-            "rerun tools-py\\setup_models_converter.bat"
+            "rerun tools-py\\nemotron_convert_model_gguf.bat"
         )
 
     source = Path(args.source).expanduser()
@@ -107,5 +107,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-        print(f"convert_model.py: error: {error}", file=sys.stderr)
+        print(f"nemotron_convert_model.py: error: {error}", file=sys.stderr)
         raise SystemExit(1)
