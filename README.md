@@ -98,3 +98,13 @@ GGML 1.2.0. Individual audio fixtures and raw benchmark artifacts are not
 distributed with the public source. The Hugging Face dataset card does not
 clearly state a license; verify its terms before redistributing its files.
 
+## License
+
+The software is provided under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). For commercial licensing,
+contact the project owner through
+[GitHub](https://github.com/Strg-Alt-Entf-0x00).
+
+Nemotron model weights are governed by NVIDIA's separate OpenMDW-1.1 terms and
+are not included in this repository. Review the model card before downloading
+or using them.

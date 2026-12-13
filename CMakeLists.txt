@@ -87,6 +87,9 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/NemotronASRConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NemotronASR
 )
+install(FILES README.md CHANGELOG.md LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/NemotronASR
+)
 
 include(CTest)
 if(BUILD_TESTING)
