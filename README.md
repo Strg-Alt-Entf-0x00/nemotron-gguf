@@ -55,7 +55,7 @@ Basic C++ use:
 #include <nemotron/engine.hpp>
 
 nemotron::Engine engine;
-engine.load_model("models/gguf/model.gguf");
+engine.load_model("path/to/model.gguf");
 
 std::vector<float> pcm = obtain_mono_16khz_audio();
 nemotron::AudioData audio(std::move(pcm));
@@ -68,7 +68,10 @@ The C API is available from `<nemotron/nemotron.h>`. Release `nemotron_result` v
 
 ## Models and conversion tools
 
-Model weights are not included. Use the scripts in `tools-py` to download model checkpoints or GGUF files and to prepare the conversion environment. Converted GGUF models are runtime inputs; the library does not assume a model directory or copy models during installation.
+Model weights are not included in the public source. Use the scripts in
+`tools-py` to download model checkpoints or GGUF files and prepare the
+conversion environment. Converted GGUF models are runtime inputs; the library
+does not assume a model directory or copy models during installation.
 
 FireRed VAD, audio I/O, and microphone capture are intentionally separate dependencies. An embedding application may combine them with this ASR library as needed.
 

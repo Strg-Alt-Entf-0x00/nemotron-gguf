@@ -39,8 +39,8 @@ def main() -> int:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=PROJECT_ROOT / "models",
-        help="Root directory for model files (default: project models/)",
+        default=PROJECT_ROOT / ".models",
+        help="Root directory for model files (default: project model storage)",
     )
     parser.add_argument("--list", action="store_true", help="List selected files without downloading")
     parser.add_argument("--force", action="store_true", help="Force re-download existing files")
