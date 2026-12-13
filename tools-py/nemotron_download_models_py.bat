@@ -2,7 +2,7 @@
 setlocal
 set "PROJECT_ROOT=%~dp0.."
 for %%I in ("%PROJECT_ROOT%") do set "PROJECT_ROOT=%%~fI"
-set "DOWNLOADER_DIR=%PROJECT_ROOT%\tools-py\models_downloader"
+set "DOWNLOADER_DIR=%PROJECT_ROOT%\tools-py\nemotron_models_downloader"
 set "VENV_DIR=%DOWNLOADER_DIR%\.venv"
 set "PYTHON=%VENV_DIR%\Scripts\python.exe"
 
