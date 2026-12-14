@@ -30,10 +30,10 @@ catch {
 
 $started = [DateTimeOffset]::Now
 $timestamp = $started.ToString('yyyy-MM-dd_HH-mm-ss')
-$logPath = Join-Path $logDirectory "${timestamp}_build_${Backend}.log"
+$logPath = Join-Path $logDirectory "${timestamp}_build.log"
 $suffix = 1
 while (Test-Path -LiteralPath $logPath) {
-    $logPath = Join-Path $logDirectory "${timestamp}_build_${Backend}_$suffix.log"
+    $logPath = Join-Path $logDirectory ('{0}_build_{1:D2}.log' -f $timestamp, $suffix)
     $suffix++
 }
 
@@ -55,7 +55,10 @@ function Write-BuildLog {
     )
 
     $now = [DateTimeOffset]::Now
-    $line = "[$($now.ToString('yyyy-MM-dd HH:mm:ss.fffzzz'))] [$Level] [$Stage] $Message"
+    $date = $now.ToString('yyyy-MM-dd')
+    $time = $now.ToString('HH:mm:ss.fffzzz')
+    $normalizedLevel = $Level.PadRight(5)
+    $line = "[$date] [$time] [$normalizedLevel] [$Stage] $Message"
     $script:LogWriter.WriteLine($line)
     Write-Host $Message
 }
@@ -98,16 +101,12 @@ function Invoke-LoggedCommand {
     if ($commandExitCode -ne 0) {
         throw "$Executable $Stage failed with exit code $commandExitCode."
     }
+    Write-BuildLog -Level 'SUCCESS' -Stage $Stage -Message "Command completed successfully [exit=0]"
 }
 
 $exitCode = 0
 $stage = 'configure'
-$script:LogWriter.WriteLine('============================================================================')
-$script:LogWriter.WriteLine(' Nemotron ASR Build Log')
-$script:LogWriter.WriteLine(" Backend:      $Backend")
-$script:LogWriter.WriteLine(" Configuration: $Configuration")
-$script:LogWriter.WriteLine(' Encoding:     UTF-8')
-$script:LogWriter.WriteLine('============================================================================')
+Write-BuildLog -Level 'INFO ' -Stage 'build' -Message "Nemotron ASR; UTF-8; backend=$Backend; configuration=$Configuration"
 Write-BuildLog -Level 'START' -Stage 'build' -Message 'Build started'
 
 try {
