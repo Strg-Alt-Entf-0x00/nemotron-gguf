@@ -1,6 +1,6 @@
 # Nemotron ASR GGUF
 
-An embeddable C++20 library for Nemotron ASR models in GGUF format. It exposes a C API and a small RAII-based C++ API; it does not include a command-line application, audio-file decoder, or microphone capture.
+An embeddable C++20 library for Nemotron ASR models in GGUF format. It exposes a C API, a small RAII-based C++ API, and a native conversion API/CLI. It does not include an audio-file decoder or microphone capture.
 
 Applications provide mono, 16 kHz, floating-point PCM samples. Audio decoding, resampling, and capture can be handled by the application's preferred audio libraries.
 
@@ -49,6 +49,34 @@ find_package(NemotronASR CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Nemotron::ASR)
 ```
 
+The installed package also exports `Nemotron::Converter`. The native converter
+CLI is installed as `nemotron-convert`:
+
+```text
+nemotron-convert --source <local-checkpoint> --output <model.gguf>
+```
+
+The converter inspects local filenames only and never invokes Python or
+deserializes `.nemo`, `.ckpt`, `.pt`, `.pth`, `.pkl`, `.pickle`, or `.bin`
+checkpoints. In the currently available local metadata the official
+`nvidia/nemotron-3.5-asr-streaming-0.6b` source is
+`.models/py/nemotron-3.5-asr-streaming-0.6b.nemo`; no official local
+SafeTensors export is present. The native API and CLI therefore fail closed
+for this source and do not create an output GGUF. SafeTensors is detected but
+also rejected until a verified Nemotron RNNT tensor mapping is implemented.
+The existing Python/upstream converter is separate and is not called by this
+native tool. Before native conversion can be enabled it needs exact-source
+validation, bounded native `.nemo`/pickle metadata parsing, verified RNNT
+tensor and LSTM name mappings, positional-encoding and tokenizer/prompt
+metadata handling, and differential GGUF validation for each exposed output
+profile. No profile (including F16 or Q8_0) is currently supported.
+
+The available `.nemo` fixture is 2,368,284,501 bytes with SHA-256
+`210214ed94039bf6bfbb9a047c7fa289628db75b103e2bf6381fa78285436a74`.
+This fingerprint is provenance supplied for the local fixture; the native
+converter does not yet hash or validate it. It rejects `.nemo` inputs by
+extension before reading their contents.
+
 Basic C++ use:
 
 ```cpp
@@ -68,10 +96,11 @@ The C API is available from `<nemotron/nemotron.h>`. Release `nemotron_result` v
 
 ## Models and conversion tools
 
-Model weights are not included in the public source. Use the scripts in
-`tools-py` to download model checkpoints or GGUF files and prepare the
-conversion environment. Converted GGUF models are runtime inputs; the library
-does not assume a model directory or copy models during installation.
+Model weights are not included in the public source. `tools-py` contains
+separate downloader and legacy upstream-converter scripts; the native
+`nemotron-convert` tool does not invoke them. Converted GGUF models are runtime
+inputs; the library does not assume a model directory or copy models during
+installation.
 
 FireRed VAD, audio I/O, and microphone capture are intentionally separate dependencies. An embedding application may combine them with this ASR library as needed.
 

@@ -60,11 +60,34 @@ target_include_directories(nemotron-asr
 
 target_link_libraries(nemotron-asr PUBLIC ggml::ggml)
 
+add_library(nemotron-converter STATIC src/converter.cpp)
+add_library(Nemotron::Converter ALIAS nemotron-converter)
+target_compile_features(nemotron-converter PUBLIC cxx_std_20)
+set_target_properties(nemotron-converter PROPERTIES
+    EXPORT_NAME Converter
+    POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(nemotron-converter
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+
+add_executable(nemotron-convert src/converter_main.cpp)
+target_link_libraries(nemotron-convert PRIVATE Nemotron::Converter)
+
 if(MSVC)
     target_compile_options(nemotron-asr PRIVATE /utf-8)
+    target_compile_options(nemotron-converter PRIVATE /utf-8)
+    target_compile_options(nemotron-convert PRIVATE /utf-8)
 endif()
 
 install(TARGETS nemotron-asr
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(TARGETS nemotron-converter nemotron-convert
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -114,4 +137,8 @@ if(BUILD_TESTING)
     target_include_directories(nemotron-rnnt-activation-test PRIVATE src)
     target_link_libraries(nemotron-rnnt-activation-test PRIVATE Nemotron::ASR)
     add_test(NAME nemotron-rnnt-activation COMMAND nemotron-rnnt-activation-test)
+
+    add_executable(nemotron-converter-safety-test tests/converter_safety.cpp)
+    target_link_libraries(nemotron-converter-safety-test PRIVATE Nemotron::Converter)
+    add_test(NAME nemotron-converter-safety COMMAND nemotron-converter-safety-test)
 endif()

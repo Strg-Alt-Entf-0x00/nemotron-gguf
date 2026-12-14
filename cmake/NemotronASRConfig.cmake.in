@@ -13,4 +13,13 @@ if(NOT TARGET Nemotron::ASR)
     )
 endif()
 
+if(NOT TARGET Nemotron::Converter)
+    add_library(Nemotron::Converter STATIC IMPORTED)
+    set_target_properties(Nemotron::Converter PROPERTIES
+        IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/@CMAKE_STATIC_LIBRARY_PREFIX@nemotron-converter@CMAKE_STATIC_LIBRARY_SUFFIX@"
+        INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@"
+        INTERFACE_COMPILE_FEATURES cxx_std_20
+    )
+endif()
+
 check_required_components(NemotronASR)

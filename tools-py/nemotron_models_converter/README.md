@@ -1,4 +1,8 @@
-# Nemotron GGUF converter
+# Legacy Python Nemotron GGUF converter
+
+This is the legacy upstream Python conversion wrapper. It is not the native
+`nemotron-convert` API/CLI and is not invoked by it. The native tool fails
+closed for `.nemo` and other Python/Pickle-backed checkpoints.
 
 This project uses NVIDIA's `NeMo-Speech.cpp` ASR converter rather than
 maintaining a fork of its checkpoint conversion code. The upstream checkout is
