@@ -1,7 +1,10 @@
 #include <nemotron/converter.hpp>
 
+#include "converter_native.hpp"
+
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -135,11 +138,19 @@ ConversionResult convert(const std::filesystem::path& source,
     SourceInspection found = inspect_source(source);
     std::string message;
     switch (found.kind) {
-    case SourceKind::nemo_archive:
-        message = "Native conversion is blocked for .nemo input: the NeMo archive "
-                  "format may contain Python/Pickle-backed checkpoint data and is "
-                  "never deserialized by this tool.";
+    case SourceKind::nemo_archive: {
+        try {
+            const auto native = detail::convert_nemo_native(source, output);
+            if (native.converted) {
+                return {true, std::move(found), native.message};
+            }
+            message = native.message;
+        } catch (const std::exception& error) {
+            message = "Native .nemo conversion failed: ";
+            message += error.what();
+        }
         break;
+    }
     case SourceKind::pickle_checkpoint:
         message = "Native conversion is blocked for PyTorch/Pickle-style input; "
                   "unsafe checkpoint deserialization is not supported.";
@@ -159,7 +170,7 @@ ConversionResult convert(const std::filesystem::path& source,
 
     if (!output.empty()) {
         message += " Output was not written or modified: " + output.string();
-    } else {
+    } else if (output.empty()) {
         message += " No output path was provided.";
     }
     return {false, std::move(found), std::move(message)};

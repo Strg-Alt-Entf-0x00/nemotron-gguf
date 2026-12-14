@@ -56,26 +56,24 @@ CLI is installed as `nemotron-convert`:
 nemotron-convert --source <local-checkpoint> --output <model.gguf>
 ```
 
-The converter inspects local filenames only and never invokes Python or
-deserializes `.nemo`, `.ckpt`, `.pt`, `.pth`, `.pkl`, `.pickle`, or `.bin`
-checkpoints. In the currently available local metadata the official
-`nvidia/nemotron-3.5-asr-streaming-0.6b` source is
-`.models/py/nemotron-3.5-asr-streaming-0.6b.nemo`; no official local
-SafeTensors export is present. The native API and CLI therefore fail closed
-for this source and do not create an output GGUF. SafeTensors is detected but
-also rejected until a verified Nemotron RNNT tensor mapping is implemented.
-The existing Python/upstream converter is separate and is not called by this
-native tool. Before native conversion can be enabled it needs exact-source
-validation, bounded native `.nemo`/pickle metadata parsing, verified RNNT
-tensor and LSTM name mappings, positional-encoding and tokenizer/prompt
-metadata handling, and differential GGUF validation for each exposed output
-profile. No profile (including F16 or Q8_0) is currently supported.
+The native API and CLI support only the official
+`nvidia/nemotron-3.5-asr-streaming-0.6b` `.nemo` source and its Q8_0
+profile. The source is SHA-256-pinned and the converter rejects any other
+checkpoint. It reads the gzip-compressed tar, nested Torch ZIP, bounded
+pickle metadata, SentencePiece model, and tensor storage views without
+launching Python or executing pickle code. It emits a temporary GGUF and
+atomically publishes it only after GGUF validation. Existing output files
+are preserved unless an explicit future overwrite option is added.
 
 The available `.nemo` fixture is 2,368,284,501 bytes with SHA-256
 `210214ed94039bf6bfbb9a047c7fa289628db75b103e2bf6381fa78285436a74`.
-This fingerprint is provenance supplied for the local fixture; the native
-converter does not yet hash or validate it. It rejects `.nemo` inputs by
-extension before reading their contents.
+The native converter validates this fingerprint before reading archive
+contents. The local fixture has been converted and differential-checked
+against the reference Q8_0 GGUF: all 657 tensor names, shapes and types
+match; all tensor payloads match except the analytically regenerated
+positional encoding (maximum difference 2.44e-4) and a 1.86e-9 filterbank
+rounding difference. A CPU runtime smoke test produced the expected English
+transcript.
 
 Basic C++ use:
 

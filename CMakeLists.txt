@@ -32,6 +32,17 @@ if(NOT DEFINED ggml_SOURCE_DIR)
     message(FATAL_ERROR "Nemotron ASR requires GGML source headers; provide GGML through FetchContent.")
 endif()
 
+if(NOT TARGET zlibstatic)
+    FetchContent_Declare(zlib
+        GIT_REPOSITORY https://github.com/madler/zlib.git
+        GIT_TAG v1.3.1
+        GIT_SHALLOW TRUE
+    )
+    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(zlib)
+endif()
+
 add_library(nemotron-asr STATIC
     src/nemotron.cpp
     src/core/rnnt_decoder.cpp
@@ -60,7 +71,10 @@ target_include_directories(nemotron-asr
 
 target_link_libraries(nemotron-asr PUBLIC ggml::ggml)
 
-add_library(nemotron-converter STATIC src/converter.cpp)
+add_library(nemotron-converter STATIC
+    src/converter.cpp
+    src/nemo_native.cpp
+)
 add_library(Nemotron::Converter ALIAS nemotron-converter)
 target_compile_features(nemotron-converter PUBLIC cxx_std_20)
 set_target_properties(nemotron-converter PROPERTIES
@@ -71,7 +85,18 @@ target_include_directories(nemotron-converter
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${ggml_SOURCE_DIR}/src
+        ${ggml_BINARY_DIR}/src
+        ${ggml_BINARY_DIR}/include
 )
+target_link_libraries(nemotron-converter
+    PUBLIC ggml::ggml
+    PRIVATE zlibstatic
+)
+if(WIN32)
+    target_link_libraries(nemotron-converter PRIVATE bcrypt)
+endif()
 
 add_executable(nemotron-convert src/converter_main.cpp)
 target_link_libraries(nemotron-convert PRIVATE Nemotron::Converter)

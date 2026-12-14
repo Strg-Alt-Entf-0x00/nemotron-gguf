@@ -13,6 +13,7 @@ Notable user-facing changes are recorded here.
 ### Added
 
 - Added Windows CPU build and test workflow.
+- Added native, exact-source Nemotron RNNT `.nemo` to Q8_0 GGUF conversion.
 
 ### Fixed
 

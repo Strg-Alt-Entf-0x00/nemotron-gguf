@@ -28,8 +28,10 @@ struct ConversionResult {
 /// Inspect local filenames only. This never opens or deserializes model data.
 SourceInspection inspect_source(const std::filesystem::path& source);
 
-/// Fail closed for all sources until native archive parsing and verified tensor
-/// mappings are available. Rejected conversions never write or modify output.
+/// Convert the pinned official Nemotron 3.5 ASR 0.6B .nemo source to Q8_0
+/// GGUF. Exact-source validation, bounded archive/Pickle parsing, and
+/// fail-closed output handling are enforced. Rejected conversions never write
+/// or modify output.
 ConversionResult convert(const std::filesystem::path& source,
                         const std::filesystem::path& output);
 

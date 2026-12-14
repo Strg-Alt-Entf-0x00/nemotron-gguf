@@ -8,8 +8,8 @@ namespace {
 void print_usage() {
     std::cout << "Usage: nemotron-convert --source <local-checkpoint> "
                  "--output <model.gguf>\n"
-                 "Inspects local source format and currently fails closed; "
-                 "no verified native mapping is available.\n";
+                 "Converts only the pinned official Nemotron 3.5 ASR 0.6B "
+                 ".nemo source to Q8_0 GGUF.\n";
 }
 
 } // namespace

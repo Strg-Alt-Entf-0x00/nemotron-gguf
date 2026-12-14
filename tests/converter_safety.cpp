@@ -75,9 +75,9 @@ int main() {
         !expect(nemo_result.source.kind ==
                     nemotron::converter::SourceKind::nemo_archive,
                 ".nemo extension must be detected without reading its contents") ||
-        !expect(nemo_result.message.find("never deserialized") !=
+        !expect(nemo_result.message.find("does not match pinned official Nemotron") !=
                     std::string::npos,
-                ".nemo rejection must explain the safety boundary") ||
+                ".nemo rejection must explain exact-source validation") ||
         !expect(!std::filesystem::exists(output),
                 "rejected conversion must not create output")) {
         return 1;
