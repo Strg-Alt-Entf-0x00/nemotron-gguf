@@ -10,10 +10,10 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $logDirectory = Join-Path $repoRoot '.logs'
 $buildName = if ($Backend -eq 'CUDA') {
-    'cuda-' + $Configuration.ToLowerInvariant()
+    'cuda-' + $Configuration
 }
 else {
-    $Configuration.ToLowerInvariant()
+    $Configuration
 }
 $buildDirectory = Join-Path (Join-Path $repoRoot '.builds') $buildName
 $installDirectory = Join-Path (Join-Path $repoRoot '.dist') 'install'
