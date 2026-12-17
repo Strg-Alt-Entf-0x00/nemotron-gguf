@@ -148,7 +148,7 @@ namespace optimization {
     
     // GPU Acceleration
     inline constexpr bool kEnableGPUDefault = true;
-    inline constexpr bool kEnableFlashDefault = false;              // Conservative
+    inline constexpr bool kEnableFlashDefault = true;
     
     // Memory Management
     inline constexpr size_t kDefaultContextBufferSizeMB = 512;      // GGML context

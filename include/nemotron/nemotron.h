@@ -24,7 +24,7 @@ struct nemotron_context;
 
 struct nemotron_context_params {
     int n_threads;              // Number of CPU threads (default: 4)
-    bool use_flash;             // Flash attention (default: false)
+    bool use_flash;             // Fused GGML flash attention (default: true)
     int verbosity;              // 0=silent 1=normal 2=verbose
     bool use_gpu;               // false => force CPU backend
     

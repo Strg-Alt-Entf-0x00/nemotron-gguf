@@ -10,7 +10,10 @@ Applications provide mono, 16 kHz, floating-point PCM samples. Audio decoding, r
 - A C++20 compiler
 - Git, for fetching GGML
 
-GGML is fetched from its upstream Git repository at the pinned `v1.2.0` tag. CUDA and Metal backends are optional; CPU-only is the default.
+GGML is fetched from its upstream Git repository at the pinned `v1.3.0` tag.
+CUDA and Metal backends are optional; CPU-only is the default. On x86
+platforms, GGML builds ISA-specific CPU backends and chooses the best available
+at runtime; set `-DGGML_CPU_ALL_VARIANTS=OFF` to disable this.
 
 ## Build and install
 
@@ -125,6 +128,36 @@ GGML 1.2.0. Individual audio fixtures and raw benchmark artifacts are not
 distributed with the public source. The Hugging Face dataset card does not
 clearly state a license; verify its terms before redistributing its files.
 
+## GGML 1.3 update
+
+The runtime pins GGML v1.3.0. Its FastConformer attention now uses
+`ggml_flash_attn_ext` with the query-dependent relative-position bias and
+context-window mask combined as the additive attention mask. This avoids
+materializing the separate attention-score, softmax, and value-product
+intermediates. Fused attention is enabled by default; the C API's
+`use_flash=false` setting keeps the unfused reference path available. The
+scheduler starts at GGML's default graph capacity and uses v1.3's in-place
+growth when needed. Encoder graph metadata is sized from the actual GGML
+tensor and graph overhead instead of reserving 512 MiB.
+CPU inference uses GGML's backend registry, so runtime-selected CPU ISA
+variants work through the same backend API as optional GPU backends. The
+converter's established Q8_0 profile is unchanged: PTQ1_0 and alternate
+BF16 compute paths are not enabled without model-specific accuracy and
+throughput validation.
+
+The existing 2026-12-08 benchmark above used GGML 1.2.0 and the previous
+attention path; it is historical and does not measure this update. The
+following v1.3.0 CPU rerun uses the same fixture and reports measured
+results without implying a performance improvement.
+
+The local GGML 1.3.0 CPU rerun on the same 73-utterance fixture measured
+5.218% WER and 0.233 aggregate RTF (4.29x realtime), compared with 5.218%
+WER and 0.227 RTF in the historical CPU run. This does not demonstrate a
+CPU speedup. Runtime-selected x86 CPU variants were also tested; results
+were noisy, and the stable paired samples did not show a measurable
+improvement over the native CPU backend. No CUDA result for GGML 1.3.0 is
+reported until its build and runtime have been validated.
+
 ## License
 
 The software is provided under the
@@ -135,4 +168,4 @@ contact the project owner through
 Nemotron model weights are governed by NVIDIA's separate OpenMDW-1.1 terms and
 are not included in this repository. Review the model card before downloading
 or using them. The installed package also includes the full MIT license for
-its GGML v1.2.0 dependency; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+its GGML v1.3.0 dependency; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

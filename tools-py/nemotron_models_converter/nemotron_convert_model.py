@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONVERTER_DIR = Path(__file__).resolve().parent
-UPSTREAM_DIR = CONVERTER_DIR / "upstream"
+UPSTREAM_DIR = CONVERTER_DIR / ".upstream"
 SUPPORTED_OUTTYPES = ("q8_0", "q4_k", "f16")
 
 

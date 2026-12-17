@@ -22,15 +22,6 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
-#include "ggml-cpu.h"
-
-#if defined(GGML_USE_METAL)
-#include "ggml-metal.h"
-#endif
-#if defined(GGML_USE_CUDA)
-#include "ggml-cuda.h"
-#endif
-
 #include "gguf.h"
 
 #include "core/fastconformer.h"
@@ -54,6 +45,8 @@ using core_conformer::ggml_norm_affine;
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+static constexpr size_t kEncoderGraphSize = 32768;
 
 // ============================================================================
 // Hyperparameters
@@ -784,7 +777,8 @@ static ggml_tensor* nemotron_build_block_streaming(
     int conv_kernel,
     int d_model,
     bool xscaling,
-    ggml_tensor* window_mask) {
+    ggml_tensor* window_mask,
+    bool use_flash) {
     
     const int T_total = T_cache + T_new;
     const float eps = 1e-5f;
@@ -847,66 +841,40 @@ static ggml_tensor* nemotron_build_block_streaming(
     ggml_tensor* Q_u = ggml_add(ctx0, Q, bias_u);  // (head_dim, T_total, n_heads)
     ggml_tensor* Q_v = ggml_add(ctx0, Q, bias_v);  // (head_dim, T_total, n_heads)
     
-    // AC term: K^T @ Q_u = (T_total, T_total, n_heads)
-    ggml_tensor* AC = ggml_mul_mat(ctx0, K, Q_u);
-    
     // BD term: R^T @ Q_v = (2T-1, T_total, n_heads)
     ggml_tensor* BD_raw = ggml_mul_mat(ctx0, R, Q_v);  // (2T-1, T_total, n_heads)
-    
-    // rel_shift: converts (2T-1, T_total) -> (T_total, T_total) per head
-    // BD_raw is (2T-1, T_total, n_heads). Let pos_len = 2*T_total - 1.
-    int64_t pos_len = 2 * T_total - 1;
-    
-    // Step 1: Pad 1 column to the left -> (pos_len+1, T_total, n_heads)
-    ggml_tensor* BD_padded = ggml_pad_ext(ctx0, BD_raw, 1, 0, 0, 0, 0, 0, 0, 0);
-    
-    // Step 2: Make contiguous and reshape to (T_total, pos_len+1, n_heads)
-    ggml_tensor* BD_reshaped = ggml_reshape_3d(ctx0, ggml_cont(ctx0, BD_padded), 
-                                              T_total, pos_len + 1, n_heads);
-    
-    // Step 3: Drop first row (slice from row 1 onward) -> (T_total, pos_len, n_heads)
-    ggml_tensor* BD_dropped = ggml_view_3d(ctx0, BD_reshaped,
-        T_total, pos_len, n_heads,
-        BD_reshaped->nb[1], BD_reshaped->nb[2],
-        T_total * ggml_element_size(BD_reshaped)); // offset by one row (T_total elements)
-        
-    // Step 4: Make contiguous and reshape back to (pos_len, T_total, n_heads)
-    ggml_tensor* BD_back = ggml_reshape_3d(ctx0, ggml_cont(ctx0, BD_dropped), 
-                                          pos_len, T_total, n_heads);
-                                          
-    // Step 5: Slice to (T_total, T_total, n_heads) - take first T_total rows (in GGML terms: columns of the 2D view)
-    ggml_tensor* BD = ggml_view_3d(ctx0, BD_back,
-        T_total, T_total, n_heads,
-        BD_back->nb[1], BD_back->nb[2], 0);
-    
-    BD = ggml_cont(ctx0, BD);
-    
-    // KQ = (AC + BD) * scale
-    ggml_tensor* KQ = ggml_add(ctx0, AC, BD);
-    KQ = ggml_scale(ctx0, KQ, 1.0f / sqrtf((float)head_dim));
-    
-    // Apply window mask if provided
-    if (window_mask) {
-        ggml_tensor* mask_f32 = ggml_cast(ctx0, window_mask, GGML_TYPE_F32);
-        KQ = ggml_add(ctx0, KQ, mask_f32);
+
+    ggml_tensor* attn_out;
+    if (use_flash) {
+        // The relative-position term is an additive flash-attention mask.
+        // This fuses QK, softmax, and V multiplication while keeping its scale.
+        ggml_tensor* BD = core_conformer::rel_shift(ctx0, BD_raw);
+        const float scale = 1.0f / sqrtf((float)head_dim);
+        ggml_tensor* attn_mask = ggml_cast(
+            ctx0, ggml_scale(ctx0, ggml_cont(ctx0, BD), scale), GGML_TYPE_F16);
+        if (window_mask) {
+            attn_mask = ggml_add(ctx0, attn_mask, window_mask);
+        }
+
+        attn_out = ggml_flash_attn_ext(
+            ctx0, ggml_cont(ctx0, Q_u), ggml_cont(ctx0, K), V, attn_mask,
+            scale, 0.0f, 0.0f);
+        attn_out = ggml_reshape_2d(ctx0, attn_out, d_model, T_total);
+    } else {
+        ggml_tensor* AC = ggml_mul_mat(ctx0, K, Q_u);
+        ggml_tensor* BD = ggml_cont(ctx0, core_conformer::rel_shift(ctx0, BD_raw));
+        ggml_tensor* KQ = ggml_scale(
+            ctx0, ggml_add(ctx0, AC, BD), 1.0f / sqrtf((float)head_dim));
+        if (window_mask) {
+            KQ = ggml_add(ctx0, KQ, ggml_cast(ctx0, window_mask, GGML_TYPE_F32));
+        }
+        KQ = ggml_soft_max(ctx0, KQ);
+
+        ggml_tensor* V_perm = ggml_cont(ctx0, ggml_permute(ctx0, V, 1, 0, 2, 3));
+        attn_out = ggml_mul_mat(ctx0, V_perm, KQ);
+        attn_out = ggml_cont(ctx0, ggml_permute(ctx0, attn_out, 0, 2, 1, 3));
+        attn_out = ggml_reshape_2d(ctx0, attn_out, d_model, T_total);
     }
-    
-    KQ = ggml_soft_max(ctx0, KQ);
-    
-    // Attention output: V_perm @ KQ^T
-    // We need V to be [T_total, head_dim, n_heads] for mul_mat(V_perm, KQ)
-    // Original V is (head_dim, T_total, n_heads) -> so we need to transpose dim 0 and 1.
-    ggml_tensor* V_perm = ggml_cont(ctx0, ggml_permute(ctx0, V, 1, 0, 2, 3));  // (T_total, head_dim, n_heads)
-    
-    // mul_mat(V_perm, KQ) -> computes KQ @ V_perm^T
-    // V_perm is [T_total, head_dim], KQ is [T_total, T_total]. Result is [head_dim, T_total, n_heads]
-    ggml_tensor* attn_out = ggml_mul_mat(ctx0, V_perm, KQ);
-    
-    // Now attn_out is [head_dim, T_total, n_heads]. We want [head_dim, n_heads, T_total] before reshape_2d.
-    // Dims are 0:head_dim, 1:T_total, 2:n_heads. We want dim0=head_dim, dim1=n_heads, dim2=T_total.
-    // permute(0, 2, 1, 3)
-    attn_out = ggml_cont(ctx0, ggml_permute(ctx0, attn_out, 0, 2, 1, 3));
-    attn_out = ggml_reshape_2d(ctx0, attn_out, d_model, T_total);
     attn_out = ggml_mul_mat(ctx0, e.attn_out_w, attn_out);
     if (e.attn_out_b) attn_out = ggml_add(ctx0, attn_out, e.attn_out_b);
     
@@ -1038,7 +1006,8 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     if (!ctx->sched) {
         ggml_backend_t backends[2] = {ctx->backend, ctx->backend_cpu};
         int n_be = (ctx->backend != ctx->backend_cpu) ? 2 : 1;
-        ctx->sched = ggml_backend_sched_new(backends, nullptr, n_be, 32768, false, false);
+        ctx->sched = ggml_backend_sched_new(
+            backends, nullptr, n_be, GGML_DEFAULT_GRAPH_SIZE, false, false);
         if (!ctx->sched) {
             fprintf(stderr, "nemotron: failed to create backend scheduler\n");
             return {};
@@ -1046,11 +1015,6 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     }
     
     // Initialize compute meta buffer if needed
-    if (ctx->compute_meta.empty()) {
-        // Allocate larger buffer for 24 encoder layers - increased from 8192 to 32768
-        ctx->compute_meta.resize(ggml_tensor_overhead() * 32768 + ggml_graph_overhead_custom(32768, false));
-    }
-    
     // Build computation graph
     struct ggml_init_params params = {
         /*.mem_size   =*/ ctx->compute_meta.size(),
@@ -1059,7 +1023,7 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
     };
     
     struct ggml_context* ctx0 = ggml_init(params);
-    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx0, 32768, false);
+    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx0, kEncoderGraphSize, false);
     
     // Input mel: (n_mels, T_mel, 1, 1)
     ggml_tensor* mel = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, hp.n_mels, T_mel, 1, 1);
@@ -1097,7 +1061,8 @@ static std::vector<float> nemotron_encode(nemotron_context* ctx,
         enc = nemotron_build_block_streaming(ctx0, enc, nullptr, nullptr, pos_enc,
                                             T_enc, 0, ctx->model.enc[i],
                                             n_heads, head_dim, conv_kernel,
-                                            d_model, hp.xscaling, window_mask);
+                                            d_model, hp.xscaling, window_mask,
+                                            ctx->params.use_flash);
     }
     
     if (ctx->model.prompt_kernel.l0_w) {
@@ -1206,25 +1171,29 @@ nemotron_context* nemotron_init_from_file(const char* path_model,
     ggml_backend_load_all();
     
     if (params.use_gpu) {
-#if defined(GGML_USE_CUDA)
-        ctx->backend = ggml_backend_cuda_init(0);
-        if (ctx->backend) {
-            fprintf(stderr, "nemotron: using CUDA backend\n");
+        ctx->backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+        if (!ctx->backend) {
+            ctx->backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
         }
-#elif defined(GGML_USE_METAL)
-        ctx->backend = ggml_backend_metal_init();
-        if (ctx->backend) {
-            fprintf(stderr, "nemotron: using Metal backend\n");
-        }
-#endif
     }
     
     if (!ctx->backend) {
-        ctx->backend = ggml_backend_cpu_init();
-        fprintf(stderr, "nemotron: using CPU backend\n");
+        ctx->backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     }
+    if (!ctx->backend) {
+        fprintf(stderr, "nemotron: failed to initialize a compute backend\n");
+        delete ctx;
+        return nullptr;
+    }
+    fprintf(stderr, "nemotron: using %s backend\n", ggml_backend_name(ctx->backend));
     
-    ctx->backend_cpu = ggml_backend_cpu_init();
+    ctx->backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+    if (!ctx->backend_cpu) {
+        fprintf(stderr, "nemotron: failed to initialize CPU backend\n");
+        ggml_backend_free(ctx->backend);
+        delete ctx;
+        return nullptr;
+    }
 
     // Load model
     if (!nemotron_load_model(ctx->model, ctx->vocab, ctx->lang_to_prompt,
@@ -1252,8 +1221,9 @@ nemotron_context* nemotron_init_from_file(const char* path_model,
         nemotron_set_language(ctx, params.language);
     }
     
-    // Allocate compute meta buffer - increased for 24 encoder layers
-    ctx->compute_meta.resize(512 * 1024 * 1024);  // 512MB (was 256MB)
+    ctx->compute_meta.resize(
+        ggml_tensor_overhead() * kEncoderGraphSize +
+        ggml_graph_overhead_custom(kEncoderGraphSize, false));
     
     // Initialize streaming cache
     ctx->enc_cache.resize(ctx->model.hparams.n_layers);

@@ -4,7 +4,8 @@ setlocal
 set "PROJECT_ROOT=%~dp0.."
 for %%I in ("%PROJECT_ROOT%") do set "PROJECT_ROOT=%%~fI"
 set "CONVERTER_DIR=%PROJECT_ROOT%\tools-py\nemotron_models_converter"
-set "UPSTREAM_DIR=%CONVERTER_DIR%\upstream"
+set "UPSTREAM_DIR=%CONVERTER_DIR%\.upstream"
+set "LEGACY_UPSTREAM_DIR=%CONVERTER_DIR%\upstream"
 set "VENV_DIR=%CONVERTER_DIR%\.venv"
 set "PYTHON=%VENV_DIR%\Scripts\python.exe"
 set "CONVERTER_SCRIPT=%CONVERTER_DIR%\nemotron_convert_model.py"
@@ -15,6 +16,19 @@ where git >nul 2>nul
 if errorlevel 1 (
     echo ERROR: Git is required to fetch the pinned NVIDIA converter.
     exit /b 1
+)
+if not exist "%UPSTREAM_DIR%" (
+    if exist "%LEGACY_UPSTREAM_DIR%" (
+        if not exist "%LEGACY_UPSTREAM_DIR%\.git" (
+            echo ERROR: "%LEGACY_UPSTREAM_DIR%" exists but is not a Git checkout.
+            exit /b 1
+        )
+        move "%LEGACY_UPSTREAM_DIR%" "%UPSTREAM_DIR%" >nul
+        if errorlevel 1 (
+            echo ERROR: Could not move the existing NVIDIA converter checkout.
+            exit /b 1
+        )
+    )
 )
 if not exist "%UPSTREAM_DIR%\.git" (
     if exist "%UPSTREAM_DIR%" (
@@ -46,7 +60,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
-for /f "delims=" %%H in ('"%PYTHON%" -c "import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" "%UPSTREAM_DIR%\requirements.txt"') do set "REQUIREMENTS_HASH=%%H"
+set "REQUIREMENTS_HASH_FILE=%VENV_DIR%\requirements.%RANDOM%.sha256.tmp"
+"%PYTHON%" -c "import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" "%UPSTREAM_DIR%\requirements.txt" > "%REQUIREMENTS_HASH_FILE%"
+if errorlevel 1 (
+    del /q "%REQUIREMENTS_HASH_FILE%" >nul 2>nul
+    echo ERROR: Could not calculate the converter requirements hash.
+    exit /b 1
+)
+set "REQUIREMENTS_HASH="
+set /p REQUIREMENTS_HASH=<"%REQUIREMENTS_HASH_FILE%"
+del /q "%REQUIREMENTS_HASH_FILE%" >nul 2>nul
 if not defined REQUIREMENTS_HASH (
     echo ERROR: Could not calculate the converter requirements hash.
     exit /b 1

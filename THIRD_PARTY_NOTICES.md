@@ -5,7 +5,7 @@ project-specific contributions only.
 
 ## GGML
 
-This project fetches GGML v1.2.0 from
+This project fetches GGML v1.3.0 from
 <https://github.com/ggml-org/ggml>. GGML is licensed under MIT. The complete
 license text is installed under `share/licenses/NemotronASR/GGML`.
 

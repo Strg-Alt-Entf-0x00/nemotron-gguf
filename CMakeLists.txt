@@ -19,10 +19,24 @@ option(GGML_CUDA "Build GGML with the CUDA backend" OFF)
 option(GGML_METAL "Build GGML with the Metal backend" OFF)
 option(GGML_BUILD_TESTS "Build GGML tests" OFF)
 
+set(NEMOTRON_GGML_CPU_ALL_VARIANTS_DEFAULT OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86|x86_64|x64|i[3-6]86)$")
+    set(NEMOTRON_GGML_CPU_ALL_VARIANTS_DEFAULT ON)
+endif()
+option(GGML_CPU_ALL_VARIANTS
+    "Build GGML CPU variants for runtime ISA dispatch"
+    ${NEMOTRON_GGML_CPU_ALL_VARIANTS_DEFAULT}
+)
+if(GGML_CPU_ALL_VARIANTS)
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "Build GGML shared libraries for backend loading" FORCE)
+    set(GGML_BACKEND_DL ON CACHE BOOL "Build GGML backends as dynamic libraries" FORCE)
+    set(GGML_NATIVE OFF CACHE BOOL "Build portable GGML CPU backend variants" FORCE)
+endif()
+
 if(NOT TARGET ggml::ggml)
     FetchContent_Declare(ggml
         GIT_REPOSITORY https://github.com/ggml-org/ggml.git
-        GIT_TAG v1.2.0
+        GIT_TAG v1.3.0
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(ggml)
@@ -148,11 +162,35 @@ if(BUILD_TESTING)
     add_executable(nemotron-public-api-smoke tests/public_api_smoke.cpp)
     target_link_libraries(nemotron-public-api-smoke PRIVATE Nemotron::ASR)
     if(WIN32)
+        set(runtime_targets ggml ggml-base)
+        foreach(cpu_variant IN ITEMS
+                ggml-cpu
+                ggml-cpu-x64
+                ggml-cpu-sse42
+                ggml-cpu-sandybridge
+                ggml-cpu-haswell
+                ggml-cpu-skylakex
+                ggml-cpu-cannonlake
+                ggml-cpu-cascadelake
+                ggml-cpu-icelake
+                ggml-cpu-alderlake)
+            if(TARGET ${cpu_variant})
+                list(APPEND runtime_targets ${cpu_variant})
+            endif()
+        endforeach()
+        if(TARGET ggml-cuda)
+            list(APPEND runtime_targets ggml-cuda)
+        endif()
+        if(TARGET ggml-metal)
+            list(APPEND runtime_targets ggml-metal)
+        endif()
+        set(runtime_dlls)
+        foreach(runtime_target IN LISTS runtime_targets)
+            list(APPEND runtime_dlls "$<TARGET_FILE:${runtime_target}>")
+        endforeach()
         add_custom_command(TARGET nemotron-public-api-smoke POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:ggml>"
-                "$<TARGET_FILE:ggml-base>"
-                "$<TARGET_FILE:ggml-cpu>"
+                ${runtime_dlls}
                 "$<TARGET_FILE_DIR:nemotron-public-api-smoke>"
         )
     endif()
