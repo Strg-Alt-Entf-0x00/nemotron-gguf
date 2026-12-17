@@ -146,17 +146,29 @@ BF16 compute paths are not enabled without model-specific accuracy and
 throughput validation.
 
 The existing 2026-12-08 benchmark above used GGML 1.2.0 and the previous
-attention path; it is historical and does not measure this update. The
-following v1.3.0 CPU rerun uses the same fixture and reports measured
-results without implying a performance improvement.
+attention path; it is historical and does not measure this update.
 
-The local GGML 1.3.0 CPU rerun on the same 73-utterance fixture measured
-5.218% WER and 0.233 aggregate RTF (4.29x realtime), compared with 5.218%
-WER and 0.227 RTF in the historical CPU run. This does not demonstrate a
-CPU speedup. Runtime-selected x86 CPU variants were also tested; results
-were noisy, and the stable paired samples did not show a measurable
-improvement over the native CPU backend. No CUDA result for GGML 1.3.0 is
-reported until its build and runtime have been validated.
+Local GGML 1.3.0 reruns (2026-12-17) on the same fixture measured:
+
+| Runtime | WER | Aggregate RTF |
+|---|---:|---:|
+| CPU (native) | 5.218% | 0.233 |
+| CUDA (RTX 3060, SM86) | 5.389% | 0.211-0.240 |
+
+The CPU result matches the historical WER and is close to its 0.227 RTF;
+this is not evidence of a CPU speedup. Two complete CUDA runs had the same
+WER as the historical CUDA result, but varied from 0.211 to 0.240 RTF versus
+0.182 historically. The timing spread and machine-dependent conditions do
+not support a GPU speedup claim. The CUDA validation build targeted SM86
+for the local RTX 3060; this is not a change to the project's default CUDA
+architecture selection.
+
+Runtime-selected x86 CPU variants were also tested. Their results were
+noisy, and stable paired samples showed no measurable improvement over the
+native CPU backend. In a separate six-utterance CUDA comparison, fused and
+unfused attention produced identical transcripts; fused attention measured
+0.202 RTF versus 0.257 RTF unfused on that subset. This focused comparison
+does not establish a general performance gain.
 
 ## License
 
